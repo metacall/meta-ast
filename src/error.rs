@@ -2,6 +2,13 @@ use std::path::PathBuf;
 
 use crate::model::SourceRange;
 
+/// Severity of a diagnostic.
+///
+/// The enum serializes with its variant names (`Warning`, `Error`), which is
+/// the shape persisted in the shard records: changing the case here would
+/// break `read_shard` for caches already written, since the shard schema keeps
+/// its variant names while it stays at version 5. Lowercase is a presentation
+/// concern of the diagnostic report only (`interface::report::severity_label`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum Severity {
@@ -140,6 +147,18 @@ mod tests {
         assert_ne!(Severity::Warning, Severity::Error);
         let v = [Severity::Warning, Severity::Error];
         assert_eq!(v.len(), 2);
+    }
+
+    #[test]
+    fn severity_serializes_with_variant_names() {
+        assert_eq!(
+            serde_json::to_string(&Severity::Warning).unwrap(),
+            "\"Warning\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Severity::Error).unwrap(),
+            "\"Error\""
+        );
     }
 
     #[test]
