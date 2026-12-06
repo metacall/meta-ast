@@ -231,12 +231,12 @@ fn snapshot_id_increments_across_ticks() {
     assert!(a2.snapshot_id.to_raw() > a1.snapshot_id.to_raw());
 }
 
-/// Smoke test exercising the real `notify` debouncer.
-/// Skipped by default because it depends on OS-level file events and timing.
-/// Run manually with: `cargo test --features watch -- --include-ignored`
+/// Real notify debouncer: initial tick, then one added file.
 #[test]
-#[ignore]
 fn debounced_watcher_smoke() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let tmp = TmpDir::new();
     let root = tmp.path();
     write_file(root, "a.py", "def start(): pass\n");
@@ -255,30 +255,39 @@ fn debounced_watcher_smoke() {
     };
 
     let (tx, rx) = std::sync::mpsc::channel();
-
-    let root_clone = root.to_path_buf();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let watch_root = root.to_path_buf();
+    let watch_stop = Arc::clone(&stop);
     let handle = std::thread::spawn(move || {
-        let _ = meta_ast::watch::run_watch(root_clone, config, move |analysis, cs| {
-            tx.send((analysis.graph.node_count(), cs.files_unchanged))
-                .unwrap();
-            Ok(())
-        });
+        let result = meta_ast::watch::watcher::run_watch_until(
+            watch_root,
+            config,
+            &watch_stop,
+            move |analysis, _| {
+                let _ = tx.send(analysis.graph.node_count());
+                Ok(())
+            },
+        );
+        let _ = done_tx.send(result.is_ok());
     });
 
-    let (node_count, _unchanged) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-    assert!(node_count > 0);
+    let first = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert!(first > 0);
 
     std::thread::sleep(std::time::Duration::from_millis(500));
     write_file(root, "b.py", "def added(): pass\n");
 
-    let (node_count2, _) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-    assert!(
-        node_count2 > node_count,
-        "graph should grow after adding a file"
-    );
+    let second = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert!(second > first, "graph should grow after adding a file");
 
-    drop(rx);
-    let _ = handle.join();
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or(false)
+    );
+    handle.join().unwrap();
 }
 
 /// Watch configuration for the policy tests: one broken file, no output.

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use notify_debouncer_mini::DebouncedEventBatch;
+
 use crate::input;
 use crate::interface::report::report_diagnostics_with;
 use crate::language::LangId;
@@ -52,6 +54,7 @@ pub fn run_watch_until(
     let languages = config.languages.as_deref();
     let debounce = config.debounce();
     let mut failures = 0usize;
+    let mut watch_failures = 0usize;
 
     tracing::info!(root = %root.display(), "Running initial analysis");
     let (analysis, change_set, diagnostics) = incremental_reanalyze(&root, languages, &mut state)?;
@@ -63,6 +66,23 @@ pub fn run_watch_until(
     }
 
     on_change(&analysis, &change_set)?;
+
+    // Shared tick; a rescan can arrive without any paths.
+    let mut tick = || match incremental_reanalyze(&root, languages, &mut state) {
+        Ok((analysis, change_set, diagnostics)) => {
+            if report_diagnostics_with(&diagnostics, config.fail_on, config.diagnostics).is_err() {
+                failures += 1;
+            }
+            if let Err(e) = on_change(&analysis, &change_set) {
+                failures += 1;
+                tracing::error!("Emit error: {e}");
+            }
+        }
+        Err(e) => {
+            failures += 1;
+            tracing::error!("Re-analysis error: {e}");
+        }
+    };
 
     let (tx, rx) = std::sync::mpsc::channel::<DebounceEventResult>();
     let mut debouncer = new_debouncer(debounce, move |res| {
@@ -88,39 +108,29 @@ pub fn run_watch_until(
         };
 
         match res {
-            Ok(events) => {
-                let relevant =
-                    has_relevant_path(events.iter().map(|event| event.path.as_path()), languages);
-                if !relevant {
+            Ok(batch) => {
+                if !batch_requires_tick(&batch, languages) {
                     continue;
                 }
-
-                tracing::debug!(count = events.len(), "Debounced change detected");
-                match incremental_reanalyze(&root, languages, &mut state) {
-                    Ok((analysis, change_set, diagnostics)) => {
-                        if report_diagnostics_with(&diagnostics, config.fail_on, config.diagnostics)
-                            .is_err()
-                        {
-                            failures += 1;
-                        }
-                        if let Err(e) = on_change(&analysis, &change_set) {
-                            failures += 1;
-                            tracing::error!("Emit error: {e}");
-                        }
+                match &batch {
+                    DebouncedEventBatch::Events(events) => {
+                        tracing::debug!(count = events.len(), "Debounced change detected");
                     }
-                    Err(e) => {
-                        failures += 1;
-                        tracing::error!("Re-analysis error: {e}");
+                    DebouncedEventBatch::Rescan => {
+                        tracing::debug!("Filesystem rescan requested");
                     }
+                    _ => {}
                 }
+                tick();
             }
             Err(e) => {
-                failures += 1;
+                watch_failures += 1;
                 tracing::error!("Watch error: {e}");
             }
         }
     }
 
+    failures += watch_failures;
     if failures > 0 {
         anyhow::bail!("watch stopped after {failures} failed tick(s)");
     }
@@ -128,10 +138,18 @@ pub fn run_watch_until(
     Ok(())
 }
 
-/// A batch matters only when it touches a source file of a wanted language.
-///
-/// Directory metadata events fire on every child change and carry no source
-/// path, so they never justify a full re-analysis on their own.
+/// Whether a batch warrants a pass; rescans always do.
+fn batch_requires_tick(batch: &DebouncedEventBatch, languages: Option<&[LangId]>) -> bool {
+    match batch {
+        DebouncedEventBatch::Events(events) => {
+            has_relevant_path(events.iter().map(|event| event.path.as_path()), languages)
+        }
+        DebouncedEventBatch::Rescan => true,
+        _ => false,
+    }
+}
+
+/// Whether any path names a source file of a wanted language.
 fn has_relevant_path<'a>(
     paths: impl Iterator<Item = &'a Path>,
     languages: Option<&[LangId]>,
@@ -144,7 +162,36 @@ fn has_relevant_path<'a>(
 
 #[cfg(test)]
 mod tests {
+    use notify_debouncer_mini::{DebouncedEvent, DebouncedEventKind};
+
     use super::*;
+
+    fn event_batch(paths: &[&Path]) -> DebouncedEventBatch {
+        DebouncedEventBatch::Events(
+            paths
+                .iter()
+                .map(|path| DebouncedEvent::new(path.to_path_buf(), DebouncedEventKind::Any))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn rescan_always_requires_a_tick() {
+        let batch = DebouncedEventBatch::Rescan;
+        assert!(batch_requires_tick(&batch, None));
+        assert!(batch_requires_tick(&batch, Some(&[LangId::Rust])));
+    }
+
+    #[test]
+    fn event_batches_use_the_path_filter() {
+        let source = event_batch(&[Path::new("/tmp/project/main.py")]);
+        assert!(batch_requires_tick(&source, None));
+        assert!(batch_requires_tick(&source, Some(&[LangId::Python])));
+        assert!(!batch_requires_tick(&source, Some(&[LangId::Rust])));
+
+        let empty = event_batch(&[Path::new("/tmp/project")]);
+        assert!(!batch_requires_tick(&empty, None));
+    }
 
     #[test]
     fn directory_events_are_not_relevant() {
