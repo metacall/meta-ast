@@ -49,7 +49,32 @@ pub(crate) fn simplified_path(path: PathBuf) -> PathBuf {
     dunce::simplified(&path).to_path_buf()
 }
 
+/// TypeScript sources that a JavaScript extension in a TS-family import can
+/// stand for. ES module style TypeScript imports `./util.js` and means
+/// `./util.ts`, the file that compiles to it.
+const TS_SOURCES_FOR_JS_EXT: &[(&str, &[&str])] = &[
+    (".js", &[".ts", ".tsx", ".d.ts"]),
+    (".jsx", &[".tsx", ".ts", ".d.ts"]),
+    (".mjs", &[".mts", ".d.mts"]),
+    (".cjs", &[".cts", ".d.cts"]),
+];
+
+/// The first existing TypeScript source behind a JavaScript specifier.
+fn probe_typescript_source(path: &Path, is_file: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let text = path.to_str()?;
+    let (stem, sources) = TS_SOURCES_FOR_JS_EXT
+        .iter()
+        .find_map(|(js_ext, sources)| Some((text.strip_suffix(js_ext)?, *sources)))?;
+    sources
+        .iter()
+        .map(|ext| append_extension(Path::new(stem), ext))
+        .find(|candidate| is_file(candidate))
+}
+
 /// Probe `base.join(raw)` and its `index` file with each extension.
+///
+/// For the TS family, a specifier ending in a JavaScript extension resolves to
+/// its TypeScript source first.
 pub(crate) fn probe_relative(
     raw: &str,
     source_dir: &Path,
@@ -62,6 +87,11 @@ pub(crate) fn probe_relative(
         source_dir.to_path_buf()
     };
     let path = base.join(raw);
+    if extensions.contains(&".ts")
+        && let Some(source) = probe_typescript_source(&path, is_file)
+    {
+        return Some(simplified_path(source));
+    }
     let index = path.join("index");
     for candidate_base in [&path, &index] {
         for ext in extensions {
@@ -1135,6 +1165,80 @@ mod tests {
             resolve_js_family_import("./util.test", root, JS_EXTS, &|p| p.is_file()),
             Some(root.join("util.test.js")),
             "extension probing appends so the dotted basename wins"
+        );
+    }
+
+    #[test]
+    fn ts_family_maps_javascript_specifiers_to_typescript_sources() {
+        use crate::language::LangId;
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        for file in [
+            "util.ts",
+            "view.tsx",
+            "widget.tsx",
+            "types.d.ts",
+            "esm.mts",
+            "common.cts",
+            "lib/index.ts",
+        ] {
+            touch(&root.join(file));
+        }
+
+        for (raw, expected) in [
+            ("./util.js", "util.ts"),
+            ("\"./util.js\"", "util.ts"),
+            ("./view.js", "view.tsx"),
+            ("./widget.jsx", "widget.tsx"),
+            ("./types.js", "types.d.ts"),
+            ("./esm.mjs", "esm.mts"),
+            ("./common.cjs", "common.cts"),
+            ("./lib/index.js", "lib/index.ts"),
+        ] {
+            for lang in [LangId::TypeScript, LangId::Tsx] {
+                assert_eq!(
+                    resolved(lang, raw, root, root),
+                    Some(root.join(expected)),
+                    "{raw} must resolve to {expected}"
+                );
+            }
+            assert_eq!(
+                resolve_js_family_import(raw, root, TS_EXTS, &|p| p.is_file()),
+                Some(root.join(expected)),
+                "the stateless resolver must agree for {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn javascript_specifier_prefers_the_source_only_for_typescript_importers() {
+        use crate::language::LangId;
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        touch(&root.join("util.ts"));
+        touch(&root.join("util.js"));
+        touch(&root.join("plain.js"));
+
+        assert_eq!(
+            resolved(LangId::TypeScript, "./util.js", root, root),
+            Some(root.join("util.ts")),
+            "a TypeScript importer means the source, not the emitted file"
+        );
+        assert_eq!(
+            resolved(LangId::JavaScript, "./util.js", root, root),
+            Some(root.join("util.js")),
+            "a JavaScript importer means the file it names"
+        );
+        assert_eq!(
+            resolved(LangId::TypeScript, "./plain.js", root, root),
+            Some(root.join("plain.js")),
+            "without a TypeScript source the named file still resolves"
+        );
+        assert_eq!(
+            resolved(LangId::TypeScript, "./missing.js", root, root),
+            None
         );
     }
 }
