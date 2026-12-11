@@ -18,21 +18,24 @@ fn main() -> ExitCode {
 }
 
 /// Usage and configuration problems exit with 2, every other failure with 1.
-fn exit_status(error: &meta_ast::Error) -> u8 {
-    match error {
-        meta_ast::Error::Config(_) => 2,
+fn exit_status(error: &anyhow::Error) -> u8 {
+    match error.downcast_ref::<meta_ast::Error>() {
+        Some(meta_ast::Error::Config(_)) => 2,
         _ => 1,
     }
 }
 
 /// Report a failure on stderr: the `error:` line outside JSON mode, one JSON
 /// error document in JSON mode, where the machine channel must stay clean.
-fn print_error(error: &meta_ast::Error, json_diagnostics: bool) {
+fn print_error(error: &anyhow::Error, json_diagnostics: bool) {
     if !json_diagnostics {
-        eprintln!("error: {error}");
+        eprintln!("error: {error:#}");
         return;
     }
-    let tripped_policy = matches!(error, meta_ast::Error::Diagnostics { .. });
+    let tripped_policy = matches!(
+        error.downcast_ref::<meta_ast::Error>(),
+        Some(meta_ast::Error::Diagnostics { .. })
+    );
     if !tripped_policy {
         meta_ast::interface::report::print_error_json(error);
     }
@@ -40,7 +43,7 @@ fn print_error(error: &meta_ast::Error, json_diagnostics: bool) {
 
 /// Parse first, so help and version stay clean, then install the subscriber
 /// before anything can log or panic.
-fn run(cli: Cli, json_diagnostics: bool) -> Result<ExitCode, meta_ast::Error> {
+fn run(cli: Cli, json_diagnostics: bool) -> anyhow::Result<ExitCode> {
     install_subscriber(&cli.globals);
 
     // The banner shares stderr with the JSON document, so it must stay off

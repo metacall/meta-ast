@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anyhow::Context;
+
 #[cfg(feature = "metacall-deploy")]
 use crate::interface::args::DeployArgs;
 use crate::interface::args::{GraphArgs, InspectArgs};
@@ -15,12 +17,13 @@ use crate::model::SnapshotId;
 use crate::output::emitter::{EmitConfig, emit_graph, emit_inspect};
 
 /// Extract symbols and print or write the inspection document.
-pub fn inspect(args: InspectArgs) -> Result<ExitCode, crate::Error> {
+pub fn inspect(args: InspectArgs) -> anyhow::Result<ExitCode> {
     let languages = args.language.map(|language| [language]);
     let (files, mut discovery_diagnostics) = crate::input::discover_files_with_diagnostics(
         &args.path,
         languages.as_ref().map(|a| a.as_slice()),
-    )?;
+    )
+    .with_context(|| format!("failed to discover files under {}", args.path.display()))?;
 
     let result = crate::extractor::extract_with_options(
         &files,
@@ -41,13 +44,13 @@ pub fn inspect(args: InspectArgs) -> Result<ExitCode, crate::Error> {
     report_diagnostics_with(&diagnostics, args.fail_on, args.diagnostics)?;
 
     let config = EmitConfig::from(&args);
-    emit_inspect(&mut symbols, &config)?;
+    emit_inspect(&mut symbols, &config).context("failed to write inspect output")?;
 
     Ok(ExitCode::SUCCESS)
 }
 
 /// Build the dependency graph, report its diagnostics and emit it.
-pub fn graph(args: GraphArgs) -> Result<ExitCode, crate::Error> {
+pub fn graph(args: GraphArgs) -> anyhow::Result<ExitCode> {
     #[cfg(feature = "watch")]
     if args.watch {
         return watch(&args);
@@ -59,7 +62,8 @@ pub fn graph(args: GraphArgs) -> Result<ExitCode, crate::Error> {
         &args.path,
         snapshot_id,
         languages.as_ref().map(|a| a.as_slice()),
-    )?;
+    )
+    .with_context(|| format!("graph analysis failed for {}", args.path.display()))?;
 
     report_diagnostics_with(&diagnostics, args.fail_on, args.diagnostics)?;
 
@@ -67,14 +71,15 @@ pub fn graph(args: GraphArgs) -> Result<ExitCode, crate::Error> {
     if config.html && config.output.is_none() {
         config.output = Some(default_dashboard_path(&args.path));
     }
-    emit_graph(&analysis, &config)?;
+    emit_graph(&analysis, &config).context("failed to write graph output")?;
 
     Ok(ExitCode::SUCCESS)
 }
 
 /// Scan for cross-language call sites and write the deployment manifests.
 #[cfg(feature = "metacall-deploy")]
-pub fn deploy(args: DeployArgs) -> Result<ExitCode, crate::Error> {
+pub fn deploy(args: DeployArgs) -> anyhow::Result<ExitCode> {
+    let root = args.path.clone();
     let config = crate::deploy::DeployConfig {
         root: args.path,
         out: args.out,
@@ -83,7 +88,8 @@ pub fn deploy(args: DeployArgs) -> Result<ExitCode, crate::Error> {
         max_pod_size: args.max_pod_size,
     };
 
-    let diagnostics = crate::deploy::run_deploy(config)?;
+    let diagnostics = crate::deploy::run_deploy(config)
+        .with_context(|| format!("deploy failed for {}", root.display()))?;
     report_diagnostics_with(&diagnostics, args.fail_on, args.diagnostics)?;
 
     Ok(ExitCode::SUCCESS)
@@ -100,7 +106,7 @@ fn default_dashboard_path(path: &Path) -> PathBuf {
 
 /// Watch the project and emit a fresh document on every rebuild.
 #[cfg(feature = "watch")]
-fn watch(args: &GraphArgs) -> Result<ExitCode, crate::Error> {
+fn watch(args: &GraphArgs) -> anyhow::Result<ExitCode> {
     let config = crate::watch::WatchConfig {
         debounce: std::time::Duration::from_millis(args.watch_debounce),
         languages: args.language.map(|language| vec![language]),
@@ -119,7 +125,8 @@ fn watch(args: &GraphArgs) -> Result<ExitCode, crate::Error> {
             log_rebuild(analysis, change_set);
             policy
         },
-    )?;
+    )
+    .with_context(|| format!("watch failed for {}", args.path.display()))?;
 
     Ok(ExitCode::SUCCESS)
 }

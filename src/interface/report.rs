@@ -187,7 +187,7 @@ pub fn report_diagnostics_with(
 /// The tripped-policy failure is already folded into the analysis document,
 /// so this covers the other failure kinds (invalid path, IO, config, parse).
 /// One JSON document on stderr keeps the machine channel clean for tooling.
-pub fn print_error_json(error: &Error) {
+pub fn print_error_json(error: &anyhow::Error) {
     #[derive(serde::Serialize)]
     struct ErrorDoc {
         error: ErrorDetail,
@@ -200,7 +200,7 @@ pub fn print_error_json(error: &Error) {
 
     let doc = ErrorDoc {
         error: ErrorDetail {
-            message: error.to_string(),
+            message: format!("{error:#}"),
         },
     };
     let rendered = serde_json::to_string(&doc).expect("an error document is plain strings");
