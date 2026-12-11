@@ -139,12 +139,27 @@ fn client_call_resolution_indexes_extractions_by_path() {
     );
 }
 
+#[cfg(feature = "metacall-deploy")]
+fn analyze_with_client_calls(root: &std::path::Path) -> meta_ast::GraphAnalysis {
+    let (mut analysis, mut diagnostics) =
+        meta_ast::pipeline::analyze_graph(root, snapshot_id(), None).unwrap();
+    let sites =
+        meta_ast::deploy::scanner::scan_extractions(&analysis.extractions, &mut diagnostics);
+    meta_ast::deploy::client_call::apply_client_calls(
+        &mut analysis,
+        &sites,
+        root,
+        &mut diagnostics,
+    );
+    analysis
+}
+
 /// The caller symbol projection of a client call reaches the graph.
 #[cfg(feature = "metacall-deploy")]
 #[test]
 fn client_call_carries_a_symbol_projection() {
     let root = fixture("mixed/client_call_mesh");
-    let (analysis, _) = meta_ast::pipeline::analyze_graph(&root, snapshot_id(), None).unwrap();
+    let analysis = analyze_with_client_calls(&root);
 
     let mut cross_language_targets = Vec::new();
     for (source, target, _confidence) in analysis.graph.reference_edges() {
@@ -175,7 +190,7 @@ fn client_calls_edge_from_the_calling_file() {
     use petgraph::visit::EdgeRef;
 
     let root = fixture("mixed/client_call_mesh");
-    let (analysis, _) = meta_ast::pipeline::analyze_graph(&root, snapshot_id(), None).unwrap();
+    let analysis = analyze_with_client_calls(&root);
     let graph = analysis.graph.graph();
     let from_file = graph
         .edge_references()

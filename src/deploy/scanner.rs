@@ -588,6 +588,82 @@ pub fn scan_file(
     Ok(call_sites)
 }
 
+fn scan_error_diagnostic(path: &Path, error: impl std::fmt::Display) -> crate::model::Diagnostic {
+    crate::model::Diagnostic {
+        path: path.to_path_buf(),
+        severity: crate::model::Severity::Error,
+        message: format!("deploy call site scan failed: {error}"),
+        source_range: None,
+    }
+}
+
+/// Scan extracted files for MetaCall call sites in parallel.
+///
+/// Reuses retained source text when present and reads from disk otherwise,
+/// recording any read, parse, or query error in `diagnostics`.
+pub fn scan_extractions<F>(
+    extractions: &[F],
+    diagnostics: &mut Vec<crate::model::Diagnostic>,
+) -> Vec<CallSite>
+where
+    F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
+{
+    use rayon::prelude::*;
+
+    let per_file: Vec<(Vec<CallSite>, Option<crate::model::Diagnostic>)> = extractions
+        .par_iter()
+        .map(|entry| {
+            let file = entry.borrow();
+            let owned;
+            let source = match &file.text {
+                Some(text) => text.as_bytes(),
+                None => match crate::extractor::read_source_bytes(&file.path) {
+                    Ok(bytes) => {
+                        owned = bytes;
+                        owned.as_slice()
+                    }
+                    Err(error) => {
+                        return (Vec::new(), Some(scan_error_diagnostic(&file.path, error)));
+                    }
+                },
+            };
+            let tree = match crate::parser::parse_tree(file.lang, source, &file.path) {
+                Ok(tree) => tree,
+                Err(error) => return (Vec::new(), Some(scan_error_diagnostic(&file.path, error))),
+            };
+            match scan_file(file.lang, &tree, source, &file.path) {
+                Ok(sites) => (sites, None),
+                Err(error) => (Vec::new(), Some(scan_error_diagnostic(&file.path, error))),
+            }
+        })
+        .collect();
+
+    let mut sites = Vec::new();
+    for (file_sites, maybe_diag) in per_file {
+        sites.extend(file_sites);
+        if let Some(diag) = maybe_diag {
+            diagnostics.push(diag);
+        }
+    }
+    sites.sort_by(|a, b| {
+        (
+            &a.source_file,
+            a.source_range.as_ref().map(|r| (r.byte_start, r.byte_end)),
+            &a.function_name,
+            &a.target_lang,
+            &a.scripts,
+        )
+            .cmp(&(
+                &b.source_file,
+                b.source_range.as_ref().map(|r| (r.byte_start, r.byte_end)),
+                &b.function_name,
+                &b.target_lang,
+                &b.scripts,
+            ))
+    });
+    sites
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

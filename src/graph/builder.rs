@@ -349,29 +349,14 @@ impl GraphBuilder {
         );
 
         let graph = builder.build();
-        #[cfg(feature = "metacall-deploy")]
-        let mut graph = graph;
-        #[cfg(feature = "metacall-deploy")]
-        let client_calls = inject_client_call_edges(&mut graph, extractions, &root, diagnostics);
-
         let scc = crate::graph::SccAnalysis::analyze(graph.graph());
 
-        #[cfg(feature = "metacall-deploy")]
-        let parts = AnalysisParts {
+        AnalysisParts {
             graph,
             scc,
             scope: scope_cache,
             references,
-            client_calls,
-        };
-        #[cfg(not(feature = "metacall-deploy"))]
-        let parts = AnalysisParts {
-            graph,
-            scc,
-            scope: scope_cache,
-            references,
-        };
-        parts
+        }
     }
 }
 
@@ -384,9 +369,6 @@ pub struct AnalysisParts {
     pub scope: crate::graph::resolver::FlattenedScopeCache,
     /// One record per resolved use site, in extraction and reference order.
     pub references: Vec<crate::graph::resolver::ResolvedReference>,
-    /// One record per resolved MetaCall client call, in call-site order.
-    #[cfg(feature = "metacall-deploy")]
-    pub client_calls: Vec<crate::deploy::client_call::ResolvedClientCall>,
 }
 /// Registers every file as a node.
 fn register_files<F>(builder: &mut GraphBuilder, extractions: &[F])
@@ -552,47 +534,6 @@ where
 /// Adds the client-call projections as ordinary reference edges and returns
 /// the resolved records.
 ///
-/// Resolution needs the file and symbol nodes, so this runs after the graph is
-/// built. Navigation and SCC see these edges like any other reference. The
-/// records travel with the pass, so a consumer never resolves the same sites
-/// twice.
-#[cfg(feature = "metacall-deploy")]
-fn inject_client_call_edges<F>(
-    graph: &mut CodeGraph,
-    extractions: &[F],
-    root: &std::path::Path,
-    diagnostics: &mut Vec<crate::model::Diagnostic>,
-) -> Vec<crate::deploy::client_call::ResolvedClientCall>
-where
-    F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
-{
-    let call_sites: Vec<crate::deploy::scanner::CallSite> = extractions
-        .iter()
-        .flat_map(|file| file.borrow().call_sites.iter().cloned())
-        .collect();
-    if call_sites.is_empty() {
-        return Vec::new();
-    }
-    let projections = crate::deploy::client_call::resolve_client_call_projections(
-        graph,
-        extractions,
-        &call_sites,
-        root,
-    );
-    diagnostics.extend(projections.diagnostics);
-    for (from, to, confidence) in projections.file_edges {
-        graph.add_edge_normalized(from, to, EdgeKind::Reference, confidence);
-    }
-    for (from, to, confidence) in projections.symbol_edges {
-        if let (Some(from_idx), Some(to_idx)) =
-            (graph.symbol_node_index(from), graph.symbol_node_index(to))
-        {
-            graph.add_edge_normalized(from_idx, to_idx, EdgeKind::Reference, confidence);
-        }
-    }
-    projections.resolved
-}
-
 /// The specifier the resolver sees.
 ///
 /// Python spells a bare relative import (`from . import x`) as a package plus
@@ -1074,62 +1015,6 @@ mod tests {
         assert_eq!(references[0].target, foo_id);
         let graph = builder.build();
         assert_eq!(graph.edges_of_kind(EdgeKind::Reference).count(), 1);
-    }
-
-    /// Stage: client calls. Resolution runs after the graph exists, and the
-    /// call projects onto the symbol that encloses it.
-    #[cfg(feature = "metacall-deploy")]
-    #[test]
-    fn client_call_stage_projects_the_call_onto_its_symbol() {
-        use crate::deploy::scanner::CallSite;
-        use crate::model::FileExtraction;
-        let mut caller =
-            FileExtraction::empty(PathBuf::from("/proj/orchestrator.py"), LangId::Python);
-        caller.symbols = vec![symbol_for(
-            1,
-            "compute",
-            std::path::Path::new("/proj/orchestrator.py"),
-        )];
-        caller.call_sites = vec![CallSite::call(
-            PathBuf::from("/proj/orchestrator.py"),
-            LangId::Python,
-            "multiply".to_string(),
-            false,
-            Some(test_source_range()),
-            1.0,
-        )];
-        let mut callee = FileExtraction::empty(PathBuf::from("/proj/math.js"), LangId::JavaScript);
-        callee.symbols = vec![symbol_for(
-            2,
-            "multiply",
-            std::path::Path::new("/proj/math.js"),
-        )];
-        let extractions = vec![caller, callee];
-
-        let mut builder = GraphBuilder::new(SnapshotId::new(1).unwrap());
-        register_files(&mut builder, &extractions);
-        register_symbols(&mut builder, &extractions, &mut Vec::new());
-        let mut graph = builder.build();
-        let mut diagnostics = Vec::new();
-        let resolved = inject_client_call_edges(
-            &mut graph,
-            &extractions,
-            std::path::Path::new("/proj"),
-            &mut diagnostics,
-        );
-
-        let edge = graph
-            .reference_edges()
-            .find(|(source, target, _)| {
-                *source == SymbolId::new(1).unwrap() && *target == SymbolId::new(2).unwrap()
-            })
-            .expect("the invocation must project onto its symbol");
-        assert_eq!(resolved.len(), 1, "the pass hands back its records");
-        assert_eq!(resolved[0].target, edge.1);
-        assert_eq!(
-            resolved[0].confidence, edge.2,
-            "the record carries the confidence of the edge it produced"
-        );
     }
 
     fn symbol_for(id: u32, name: &str, file_path: &std::path::Path) -> Symbol {

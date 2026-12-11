@@ -113,10 +113,18 @@ fn graph_includes_metacall_client_call_edges() {
     let (extractions, _, _) = reanalyze_extractions(&root, None, &[], &mut state).unwrap();
 
     let mut diagnostics = Vec::new();
-    let (graph, _scc, _scope) = GraphBuilder::from_extractions_with_scope(
+    let (mut graph, _scc, _scope) = GraphBuilder::from_extractions_with_scope(
         &extractions,
         &root,
         SnapshotId::new(1).unwrap(),
+        &mut diagnostics,
+    );
+    let sites = meta_ast::deploy::scanner::scan_extractions(&extractions, &mut diagnostics);
+    meta_ast::deploy::client_call::apply_client_calls_to_graph(
+        &mut graph,
+        &extractions,
+        &sites,
+        &root,
         &mut diagnostics,
     );
 
@@ -141,10 +149,12 @@ fn an_aliased_member_call_keeps_the_load_aware_confidence() {
     let mut state = WatchState::new();
     let (extractions, _, _) = reanalyze_extractions(&root, None, &[], &mut state).unwrap();
 
-    let sites: Vec<_> = extractions
-        .iter()
-        .flat_map(|extraction| extraction.call_sites.iter())
-        .collect();
+    let mut scan_diags = Vec::new();
+    let sites = meta_ast::deploy::scanner::scan_extractions(&extractions, &mut scan_diags);
+    assert!(
+        scan_diags.is_empty(),
+        "unexpected scan diagnostics: {scan_diags:?}"
+    );
     assert_eq!(sites.len(), 3, "one load and two aliased calls: {sites:?}");
     assert!(
         sites
@@ -154,10 +164,17 @@ fn an_aliased_member_call_keeps_the_load_aware_confidence() {
     );
 
     let mut diagnostics = Vec::new();
-    let (graph, _scc, _scope) = GraphBuilder::from_extractions_with_scope(
+    let (mut graph, _scc, _scope) = GraphBuilder::from_extractions_with_scope(
         &extractions,
         &root,
         SnapshotId::new(1).unwrap(),
+        &mut diagnostics,
+    );
+    meta_ast::deploy::client_call::apply_client_calls_to_graph(
+        &mut graph,
+        &extractions,
+        &sites,
+        &root,
         &mut diagnostics,
     );
 
