@@ -128,7 +128,7 @@ fn graph_output_is_deterministic() {
 #[test]
 fn client_call_resolution_indexes_extractions_by_path() {
     let source = read_source("src/deploy/client_call.rs");
-    let enclosing = function_body(&source, "fn enclosing_symbol(");
+    let enclosing = function_body(&source, "fn enclosing_symbol");
     assert!(
         !enclosing.contains(".find(|file| file.path"),
         "enclosing_symbol must take its file from an index built once, not a per-call scan"
