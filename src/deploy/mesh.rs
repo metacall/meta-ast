@@ -191,6 +191,17 @@ pub fn generate_mesh_annotation(
         None
     };
 
+    let mut sites_by_component: HashMap<usize, Vec<(&CallSite, String)>> = HashMap::new();
+    for site in call_sites {
+        let site_path = crate::input::portable_path(&site.source_file);
+        if let Some(&comp) = file_to_component.get(&site_path) {
+            sites_by_component
+                .entry(comp)
+                .or_default()
+                .push((site, site_path));
+        }
+    }
+
     // Detect cross-language edges from graph, annotated with call-site info.
     let mut seen_edges: HashSet<(usize, usize, &str, &str)> = HashSet::new();
     for edge_idx in g.edge_indices() {
@@ -233,16 +244,16 @@ pub fn generate_mesh_annotation(
                 // the edge targets a symbol, prefer a ClientCall site that
                 // names that exact function; otherwise fall back to the load
                 // attribution below.
+                let comp_sites = sites_by_component
+                    .get(&u_comp)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
                 let client_call_site = match &g[v] {
-                    NodeData::Symbol(sym) => call_sites.iter().find_map(|site| {
-                        let site_path = crate::input::portable_path(&site.source_file);
-                        if file_to_component.get(&site_path) != Some(&u_comp) {
-                            return None;
-                        }
+                    NodeData::Symbol(sym) => comp_sites.iter().find_map(|(site, site_path)| {
                         if site.variant == CallSiteVariant::ClientCall
                             && site.function_name.as_deref() == Some(&sym.name)
                         {
-                            Some(site_path)
+                            Some(site_path.clone())
                         } else {
                             None
                         }
@@ -250,11 +261,7 @@ pub fn generate_mesh_annotation(
                     _ => None,
                 };
                 let call_site_file = client_call_site.or_else(|| {
-                    call_sites.iter().find_map(|site| {
-                        let site_path = crate::input::portable_path(&site.source_file);
-                        if file_to_component.get(&site_path) != Some(&u_comp) {
-                            return None;
-                        }
+                    comp_sites.iter().find_map(|(site, site_path)| {
                         let site_target_lang = site.target_lang.as_ref().map(|t| {
                             crate::deploy::tags::metacall_tag(
                                 crate::deploy::tags::from_metacall_tag(t)
@@ -262,7 +269,7 @@ pub fn generate_mesh_annotation(
                             )
                         });
                         if site_target_lang == Some(v_lang) {
-                            Some(site_path)
+                            Some(site_path.clone())
                         } else if let NodeData::File(dst_file) = &g[v] {
                             let dst_name = dst_file
                                 .path
@@ -274,7 +281,7 @@ pub fn generate_mesh_annotation(
                                 .iter()
                                 .any(|s| s.contains(dst_name) || dst_name.contains(s.as_str()))
                             {
-                                Some(site_path)
+                                Some(site_path.clone())
                             } else {
                                 None
                             }

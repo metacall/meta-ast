@@ -225,12 +225,13 @@ where
     let (resolved, diagnostics) = resolve_sites(graph, extractions, call_sites, root, &index);
     let path_to_idx = &index.path_to_idx;
 
-    // One extraction lookup per path, instead of a scan per resolved site.
     let path_to_extraction: HashMap<&Path, &FileExtraction> = extractions
         .iter()
         .map(std::borrow::Borrow::borrow)
         .map(|extraction| (extraction.path.as_path(), extraction))
         .collect();
+    let mut enclosing_cache: HashMap<&Path, crate::graph::resolver::EnclosingSymbolIndex> =
+        HashMap::new();
 
     let mut file_edges = Vec::with_capacity(resolved.len());
     let mut symbol_edges = Vec::with_capacity(resolved.len());
@@ -243,6 +244,7 @@ where
         }
         if let Some(caller) = enclosing_symbol(
             &path_to_extraction,
+            &mut enclosing_cache,
             &call.source_file,
             call.source_range.as_ref(),
         ) {
@@ -319,21 +321,18 @@ pub fn apply_client_calls(
     resolved
 }
 
-fn enclosing_symbol(
-    path_to_extraction: &HashMap<&Path, &FileExtraction>,
+fn enclosing_symbol<'a>(
+    path_to_extraction: &HashMap<&'a Path, &'a FileExtraction>,
+    cache: &mut HashMap<&'a Path, crate::graph::resolver::EnclosingSymbolIndex>,
     path: &Path,
     range: Option<&crate::model::SourceRange>,
 ) -> Option<SymbolId> {
     let range = range?;
-    let file = path_to_extraction.get(path)?;
-    file.symbols
-        .iter()
-        .filter(|symbol| {
-            symbol.source_range.byte_start <= range.byte_start
-                && range.byte_end <= symbol.source_range.byte_end
-        })
-        .min_by_key(|symbol| symbol.source_range.byte_end - symbol.source_range.byte_start)
-        .map(|symbol| symbol.id)
+    let (&key, file) = path_to_extraction.get_key_value(path)?;
+    let index = cache.entry(key).or_insert_with(|| {
+        crate::graph::resolver::EnclosingSymbolIndex::from_symbols(&file.symbols)
+    });
+    index.find(range)
 }
 
 /// Build the Warning diagnostic for an invocation whose target could not be

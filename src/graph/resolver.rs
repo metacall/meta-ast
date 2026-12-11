@@ -653,6 +653,75 @@ pub struct ResolvedReference {
     pub confidence: f32,
 }
 
+#[derive(Clone, Copy)]
+struct SpanEntry {
+    byte_start: usize,
+    byte_end: usize,
+    orig_idx: usize,
+    id: SymbolId,
+}
+
+/// Prefix-max-end interval index over a file's symbols for fast innermost
+/// enclosing-symbol queries.
+pub(crate) struct EnclosingSymbolIndex {
+    entries: Vec<SpanEntry>,
+    prefix_max_end: Vec<usize>,
+}
+
+impl EnclosingSymbolIndex {
+    pub(crate) fn from_symbols(symbols: &[crate::model::Symbol]) -> Self {
+        let mut entries: Vec<SpanEntry> = symbols
+            .iter()
+            .enumerate()
+            .map(|(orig_idx, symbol)| SpanEntry {
+                byte_start: symbol.source_range.byte_start,
+                byte_end: symbol.source_range.byte_end,
+                orig_idx,
+                id: symbol.id,
+            })
+            .collect();
+        entries.sort_by_key(|entry| (entry.byte_start, entry.orig_idx));
+
+        let mut prefix_max_end = Vec::with_capacity(entries.len());
+        let mut running_max = 0usize;
+        for entry in &entries {
+            running_max = running_max.max(entry.byte_end);
+            prefix_max_end.push(running_max);
+        }
+
+        Self {
+            entries,
+            prefix_max_end,
+        }
+    }
+
+    pub(crate) fn find(&self, range: &SourceRange) -> Option<SymbolId> {
+        let upper = self
+            .entries
+            .partition_point(|entry| entry.byte_start <= range.byte_start);
+        let mut best: Option<(usize, usize, SymbolId)> = None;
+        for i in (0..upper).rev() {
+            if self.prefix_max_end[i] < range.byte_end {
+                break;
+            }
+            let entry = self.entries[i];
+            if entry.byte_end >= range.byte_end {
+                let len = entry.byte_end - entry.byte_start;
+                let replace = match best {
+                    None => true,
+                    Some((best_len, best_idx, _)) => {
+                        len < best_len || (len == best_len && entry.orig_idx < best_idx)
+                    }
+                };
+                if replace {
+                    best = Some((len, entry.orig_idx, entry.id));
+                }
+            }
+        }
+        best.map(|(_, _, id)| id)
+    }
+}
+
 /// Resolve every reference and keep its use site.
 ///
 /// Records follow extraction order and, within one file, reference order. A
@@ -688,25 +757,18 @@ where
             };
 
             let file_path = &file_ext.path;
+            let enclosing = (!file_ext.references.is_empty())
+                .then(|| EnclosingSymbolIndex::from_symbols(&file_ext.symbols));
             for ref_ in &file_ext.references {
                 if let Some(matches) = scope_cache.resolve(file_id, &ref_.name) {
-                    // Find the innermost source symbol that contains this reference range
-                    // Pick the symbol with the smallest byte span length
-                    let source_sym = file_ext
-                        .symbols
-                        .iter()
-                        .filter(|s| {
-                            s.source_range.byte_start <= ref_.range.byte_start
-                                && s.source_range.byte_end >= ref_.range.byte_end
-                        })
-                        .min_by_key(|s| s.source_range.byte_end - s.source_range.byte_start);
-
-                    if let Some(source) = source_sym {
+                    if let Some(source_id) =
+                        enclosing.as_ref().and_then(|idx| idx.find(&ref_.range))
+                    {
                         for &(target_id, confidence) in matches {
                             local_refs.push(ResolvedReference {
                                 file_path: file_path.clone(),
                                 range: ref_.range.clone(),
-                                source: source.id,
+                                source: source_id,
                                 target: target_id,
                                 confidence,
                             });
@@ -1689,5 +1751,70 @@ mod tests {
             cache.resolve(b, "alpha"),
             Some(&[(fa, CONFIDENCE_OWN_OR_DIRECT)][..])
         );
+    }
+
+    #[test]
+    fn enclosing_symbol_index_matches_linear_scan_on_nested_and_tied_spans() {
+        use crate::model::{LineColumn, Symbol, SymbolKind};
+
+        fn sym(id: u32, start: usize, end: usize) -> Symbol {
+            Symbol {
+                id: SymbolId::new(id).unwrap(),
+                name: format!("s{id}"),
+                kind: SymbolKind::Function,
+                language: LangId::Rust,
+                file_path: PathBuf::from("a.rs"),
+                source_range: SourceRange {
+                    byte_start: start,
+                    byte_end: end,
+                    start: LineColumn {
+                        line: 0,
+                        column: start,
+                    },
+                    end: LineColumn {
+                        line: 0,
+                        column: end,
+                    },
+                },
+                name_range: None,
+                visibility: Some(Visibility::Public),
+                signature: None,
+                docstring: None,
+                is_async: false,
+            }
+        }
+
+        let symbols = vec![
+            sym(1, 0, 100),
+            sym(2, 20, 60),
+            sym(3, 20, 60),
+            sym(4, 30, 45),
+        ];
+        let index = EnclosingSymbolIndex::from_symbols(&symbols);
+
+        for (start, end, expected) in [
+            (32, 40, Some(4)),
+            (22, 28, Some(2)),
+            (5, 10, Some(1)),
+            (105, 110, None),
+            (15, 70, Some(1)),
+        ] {
+            let q = SourceRange {
+                byte_start: start,
+                byte_end: end,
+                start: LineColumn {
+                    line: 0,
+                    column: start,
+                },
+                end: LineColumn {
+                    line: 0,
+                    column: end,
+                },
+            };
+            assert_eq!(
+                index.find(&q),
+                expected.map(|id| SymbolId::new(id).unwrap())
+            );
+        }
     }
 }
