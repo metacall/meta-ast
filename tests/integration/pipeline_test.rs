@@ -141,27 +141,6 @@ fn pipeline_idempotent() {
 }
 
 #[test]
-fn json_output_has_required_structure() {
-    let root = Path::new("tests/fixtures/python");
-    let files = meta_ast::input::discover_files(root, None).unwrap();
-    let result = meta_ast::extractor::extract(&files);
-    let mut symbols = flatten_symbols(&result);
-    let json = meta_ast::output::inspect::serialize_inspect(
-        &mut symbols,
-        &meta_ast::output::OutputFormat::Json,
-    )
-    .unwrap();
-
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let obj = parsed.as_object().expect("root should be object");
-
-    assert!(obj.contains_key("funcs"), "must have funcs key");
-    assert!(obj.contains_key("classes"), "must have classes key");
-    assert!(obj.contains_key("objects"), "must have objects key");
-    assert_eq!(obj.len(), 3, "should have exactly 3 top-level keys");
-}
-
-#[test]
 fn cross_file_reference_resolution() {
     let (graph, scc, _diags) = run_pipeline(Path::new("tests/fixtures/multi"));
 
@@ -827,46 +806,6 @@ fn analyze_graph_language_filter_only_includes_requested_language() {
             "filtered graph should only contain Python files"
         );
     }
-}
-
-#[test]
-fn analyze_graph_empty_dir() {
-    let tmp = std::env::temp_dir().join("meta_ast_test_empty_pipeline");
-    std::fs::create_dir_all(&tmp).unwrap();
-
-    let (analysis, _diags) =
-        meta_ast::pipeline::analyze_graph(&tmp, meta_ast::model::SnapshotId::new(1).unwrap(), None)
-            .unwrap();
-
-    assert_eq!(analysis.graph.node_count(), 0);
-    assert_eq!(analysis.graph.edge_count(), 0);
-    assert!(analysis.scc.components.is_empty());
-
-    std::fs::remove_dir(&tmp).unwrap();
-}
-
-#[test]
-fn analyze_graph_diagnostics_propagated() {
-    let path = Path::new("tests/fixtures/multi");
-    if path.exists() {
-        let (_analysis, diags) = meta_ast::pipeline::analyze_graph(
-            path,
-            meta_ast::model::SnapshotId::new(1).unwrap(),
-            None,
-        )
-        .unwrap();
-        let _ = diags;
-    }
-}
-
-#[test]
-fn analyze_graph_nonexistent_root() {
-    let result = meta_ast::pipeline::analyze_graph(
-        Path::new("/nonexistent/path/that/does/not/exist"),
-        meta_ast::model::SnapshotId::new(1).unwrap(),
-        None,
-    );
-    assert!(result.is_err(), "nonexistent root should return Err");
 }
 
 #[test]

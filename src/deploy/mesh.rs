@@ -74,6 +74,7 @@ pub fn generate_mesh_annotation(
         let mut unit_languages = HashSet::new();
         let mut has_real_node = false;
 
+        let mut unit_languages_vec: Vec<String> = Vec::new();
         for &node_idx in &scc.nodes {
             let node_data = &g[node_idx];
             match node_data {
@@ -85,8 +86,8 @@ pub fn generate_mesh_annotation(
                         .map(|f| crate::deploy::tags::metacall_tag(f.language))
                         .unwrap_or("unknown");
 
-                    languages.insert(lang_tag.to_string());
                     unit_languages.insert(lang_tag.to_string());
+                    unit_languages_vec.push(lang_tag.to_string());
 
                     symbols.push(UnitSymbol {
                         name: sym.name.clone(),
@@ -100,8 +101,8 @@ pub fn generate_mesh_annotation(
                 NodeData::File(f) => {
                     has_real_node = true;
                     let lang_tag = crate::deploy::tags::metacall_tag(f.language);
-                    languages.insert(lang_tag.to_string());
                     unit_languages.insert(lang_tag.to_string());
+                    unit_languages_vec.push(lang_tag.to_string());
 
                     symbols.push(UnitSymbol {
                         name: crate::input::portable_path(&f.path),
@@ -112,8 +113,8 @@ pub fn generate_mesh_annotation(
                 }
                 NodeData::External(ext) => {
                     let lang_tag = crate::deploy::tags::metacall_tag(ext.language);
-                    languages.insert(lang_tag.to_string());
                     unit_languages.insert(lang_tag.to_string());
+                    unit_languages_vec.push(lang_tag.to_string());
 
                     symbols.push(UnitSymbol {
                         name: ext.raw_path.clone(),
@@ -125,15 +126,15 @@ pub fn generate_mesh_annotation(
             }
         }
 
+        // skip external-only sccs before updating summary counts
+        if !has_real_node {
+            continue;
+        }
+
+        languages.extend(unit_languages_vec);
         let is_cross_language = unit_languages.len() > 1;
         if is_cross_language {
             cross_language_units_count += 1;
-        }
-
-        // Skip SCCs composed entirely of ExternalNodes -- they have
-        // no file/symbol content to deploy.
-        if !has_real_node {
-            continue;
         }
 
         let is_mesh_candidate = scc.hint == crate::graph::scc::DeployabilityHint::Independent;

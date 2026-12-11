@@ -22,8 +22,6 @@ pub(crate) struct DeployIndex {
     pub path_to_idx: HashMap<PathBuf, NodeIndex>,
     /// Project path to file id, for load-aware candidate filtering.
     pub path_to_file_id: HashMap<PathBuf, FileId>,
-    /// File id to project path.
-    pub fid_to_path: HashMap<FileId, PathBuf>,
     /// File paths in path order, for the deterministic suffix scan.
     ordered: Vec<(PathBuf, NodeIndex)>,
 }
@@ -36,7 +34,6 @@ impl DeployIndex {
             if let NodeData::File(file) = &graph.graph()[idx] {
                 index.path_to_idx.insert(file.path.clone(), idx);
                 index.path_to_file_id.insert(file.path.clone(), fid);
-                index.fid_to_path.insert(fid, file.path.clone());
                 index.ordered.push((file.path.clone(), idx));
             }
         }
@@ -55,7 +52,6 @@ impl DeployIndex {
         Self {
             path_to_idx,
             path_to_file_id: HashMap::new(),
-            fid_to_path: HashMap::new(),
             ordered,
         }
     }

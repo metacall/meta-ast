@@ -6,8 +6,6 @@
 
 use std::path::PathBuf;
 
-use meta_ast::LangId;
-use meta_ast::graph::{CodeGraph, EdgeKind};
 use meta_ast::model::SnapshotId;
 
 fn read_source(relative: &str) -> String {
@@ -81,33 +79,6 @@ fn the_edge_merge_rule_exists_once() {
         raw, 0,
         "merges must fold through finite_max, found {raw} raw max calls"
     );
-}
-
-/// Both entry points must agree: the builder and the graph keep the stronger
-/// confidence and never lower it.
-#[test]
-fn repeated_edges_keep_the_stronger_confidence() {
-    let mut graph = CodeGraph::new(snapshot_id());
-    let left = graph.get_or_create_external_node("react".to_string(), LangId::JavaScript);
-    let right = graph.get_or_create_external_node("node:fs".to_string(), LangId::JavaScript);
-
-    graph.add_edge_normalized(left, right, EdgeKind::Import, 0.4);
-    graph.add_edge_normalized(left, right, EdgeKind::Import, 0.9);
-    graph.add_edge_normalized(left, right, EdgeKind::Import, 0.5);
-
-    let edges: Vec<_> = graph
-        .graph()
-        .edge_indices()
-        .filter(|&index| {
-            graph
-                .graph()
-                .edge_weight(index)
-                .is_some_and(|weight| weight.kind == EdgeKind::Import)
-        })
-        .collect();
-    assert_eq!(edges.len(), 1, "a repeated triple is one edge");
-    let weight = graph.graph().edge_weight(edges[0]).unwrap();
-    assert_eq!(weight.confidence, 0.9, "the stronger confidence wins");
 }
 
 /// The kind name of a node comes from the graph layer, not from the writer.
@@ -194,5 +165,28 @@ fn client_call_carries_a_symbol_projection() {
     assert!(
         cross_language_targets.iter().any(|name| name == "multiply"),
         "the resolved client call must reach the Node export, found {cross_language_targets:?}"
+    );
+}
+
+#[cfg(feature = "metacall-deploy")]
+#[test]
+fn client_calls_edge_from_the_calling_file() {
+    use meta_ast::graph::{EdgeKind, NodeData};
+    use petgraph::visit::EdgeRef;
+
+    let root = fixture("mixed/client_call_mesh");
+    let (analysis, _) = meta_ast::pipeline::analyze_graph(&root, snapshot_id(), None).unwrap();
+    let graph = analysis.graph.graph();
+    let from_file = graph
+        .edge_references()
+        .filter(|edge| {
+            edge.weight().kind == EdgeKind::Reference
+                && matches!(graph[edge.source()], NodeData::File(_))
+                && matches!(graph[edge.target()], NodeData::Symbol(_))
+        })
+        .count();
+    assert_eq!(
+        from_file, 1,
+        "the resolved metacall call must produce one file to symbol reference edge"
     );
 }

@@ -109,14 +109,13 @@ pub fn reanalyze_extractions(
     overlays: &[Overlay],
     state: &mut WatchState,
 ) -> Result<ReanalysisOutput, crate::Error> {
-    let (files, discovery_diagnostics) = input::discover_files_with_diagnostics(root, languages)?;
+    let root = input::simplified_path(root);
+    let (files, discovery_diagnostics) = input::discover_files_with_diagnostics(&root, languages)?;
 
-    // Key every overlay by the same path form the walk produces, so one file
-    // never enters the target set under two keys.
     let overlay_by_path: HashMap<PathBuf, &Overlay> = overlays
         .iter()
         .map(|overlay| (input::simplified_path(&overlay.path), overlay))
-        .filter(|(path, _)| path.starts_with(root))
+        .filter(|(path, _)| path.starts_with(&root))
         .collect();
 
     let mut targets: BTreeMap<PathBuf, LangId> = files.into_iter().collect();
@@ -285,6 +284,10 @@ pub fn reanalyze_extractions(
         ) {
             Ok(mut versioned) => {
                 versioned.file.path = path.clone();
+                // keep symbol file_path aligned with the overlay path key
+                for sym in &mut versioned.file.symbols {
+                    sym.file_path = path.clone();
+                }
                 new_extractions.push(versioned.file);
             }
             Err(error) => {

@@ -347,6 +347,9 @@ pub fn run_deploy(config: DeployConfig) -> anyhow::Result<Vec<Diagnostic>> {
     inject_load_edges(&mut analysis, &call_sites, &config, &mut diagnostics);
 
     diagnostics.extend(orphaned_config_diagnostics(&config.root, &call_sites));
+
+    let partition = partition_graph(&analysis);
+    let cuts = detect_cuts(&analysis, &partition, &config, &mut diagnostics);
     diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
     diagnostics.dedup_by(|a, b| {
         a.path == b.path
@@ -354,9 +357,6 @@ pub fn run_deploy(config: DeployConfig) -> anyhow::Result<Vec<Diagnostic>> {
             && a.source_range == b.source_range
             && a.severity == b.severity
     });
-
-    let partition = partition_graph(&analysis);
-    let cuts = detect_cuts(&analysis, &partition, &config, &mut diagnostics);
     let (pod_manifest, mesh) = build_documents(&analysis, &partition, &cuts, &call_sites, &config);
     write_documents(&config, &partition, &cuts, &pod_manifest, &mesh)?;
 
@@ -371,7 +371,7 @@ fn orphaned_config_diagnostics(root: &Path, call_sites: &[CallSite]) -> Vec<Diag
         .iter()
         .filter(|s| s.variant == CallSiteVariant::LoadFromConfiguration)
         .filter_map(|s| s.scripts.first())
-        .map(|script| root.join(script))
+        .map(|script| crate::input::simplified_path(&root.join(script)))
         .collect();
 
     let mut orphans = Vec::new();
@@ -403,19 +403,6 @@ fn orphaned_config_diagnostics(root: &Path, call_sites: &[CallSite]) -> Vec<Diag
     orphans
 }
 
-/// Add a single MetaCall edge: from a source file node to either an
-/// existing file node or a new ExternalNode.
-///
-/// Script resolution tries four strategies in order through
-/// [`client_call::resolve_script_to_file`]:
-/// 1. `base.join(script)` -- base is the project root or the configuration `path`
-/// 2. `source_dir.join(script)` -- resolves relative to the source file's directory
-/// 3. Filename match against any discovered file
-/// 4. Strip path prefix components from script until a matching file is found
-///
-/// Edges and external nodes are added through `CodeGraph` helpers so injected
-/// edges obey the same dedup/confidence invariant as builder-constructed ones
-/// and `external_index` stays consistent across repeated loads.
 /// Cut every oversized pod, and report the pods that cannot be cut.
 ///
 /// A pod can exceed the limit with no internal edge to cut, for example when a

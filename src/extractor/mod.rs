@@ -344,16 +344,20 @@ fn extract_source(
     };
 
     #[cfg(feature = "metacall-deploy")]
-    let call_sites = match crate::deploy::scanner::scan_file(lang, &tree, source, path) {
-        Ok(sites) => sites,
-        Err(error) => {
-            diags.push(Diagnostic {
-                path: path.to_path_buf(),
-                severity: Severity::Error,
-                message: format!("deploy call site scan failed: {error}"),
-                source_range: None,
-            });
-            Vec::new()
+    let call_sites = if opts.skip_imports_and_refs {
+        Vec::new()
+    } else {
+        match crate::deploy::scanner::scan_file(lang, &tree, source, path) {
+            Ok(sites) => sites,
+            Err(error) => {
+                diags.push(Diagnostic {
+                    path: path.to_path_buf(),
+                    severity: Severity::Error,
+                    message: format!("deploy call site scan failed: {error}"),
+                    source_range: None,
+                });
+                Vec::new()
+            }
         }
     };
 
