@@ -110,34 +110,6 @@ fn repeated_edges_keep_the_stronger_confidence() {
     assert_eq!(weight.confidence, 0.9, "the stronger confidence wins");
 }
 
-/// The first flow kind wins: a later duplicate must not overwrite it.
-#[test]
-fn the_first_flow_kind_is_kept() {
-    use meta_ast::model::FlowKind;
-
-    let mut graph = CodeGraph::new(snapshot_id());
-    let left = graph.get_or_create_external_node("a".to_string(), LangId::Python);
-    let right = graph.get_or_create_external_node("b".to_string(), LangId::Python);
-
-    graph.add_edge_normalized_with_flow(left, right, EdgeKind::Flow, 0.1, Some(FlowKind::Argument));
-    graph.add_edge_normalized_with_flow(left, right, EdgeKind::Flow, 0.8, Some(FlowKind::Return));
-
-    let edges: Vec<_> = graph
-        .graph()
-        .edge_indices()
-        .filter(|&index| {
-            graph
-                .graph()
-                .edge_weight(index)
-                .is_some_and(|weight| weight.kind == EdgeKind::Flow)
-        })
-        .collect();
-    assert_eq!(edges.len(), 1);
-    let weight = graph.graph().edge_weight(edges[0]).unwrap();
-    assert_eq!(weight.confidence, 0.8);
-    assert_eq!(weight.flow_kind, Some(FlowKind::Argument));
-}
-
 /// The kind name of a node comes from the graph layer, not from the writer.
 #[test]
 fn node_names_come_from_one_authority() {

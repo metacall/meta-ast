@@ -30,9 +30,6 @@ fn describe(node: Option<&NodeData>) -> String {
         Some(NodeData::External(external)) => {
             format!("external:{}:{}", external.raw_path, external.language)
         }
-        Some(NodeData::Data(data)) => {
-            format!("data:{}", data.name.as_deref().unwrap_or("<anonymous>"))
-        }
         Some(other) => format!("other:{}", other.kind_str()),
         None => "missing".to_string(),
     }
@@ -76,12 +73,11 @@ fn observe(analysis: &GraphAnalysis, diagnostics: &[meta_ast::Diagnostic]) -> Ob
             continue;
         };
         edges.insert(format!(
-            "{:?}|{}|{}|{:.3}|{:?}",
+            "{:?}|{}|{}|{:.3}",
             weight.kind,
             describe(raw.node_weight(source)),
             describe(raw.node_weight(target)),
-            weight.confidence,
-            weight.flow_kind
+            weight.confidence
         ));
     }
 

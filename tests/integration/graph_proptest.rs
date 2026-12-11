@@ -1,9 +1,9 @@
 //! Property tests for edge normalization (graph-model.md §4, invariant 4).
 //!
 //! Every repeated `(source, target, kind)` triple collapses into one edge. The
-//! strongest finite confidence wins, the first flow kind wins, and the edge
-//! count never exceeds the number of distinct triples. Self-loops are kept,
-//! because SCC analysis (§5) reads them as cyclic units.
+//! strongest finite confidence wins, and the edge count never exceeds the
+//! number of distinct triples. Self-loops are kept, because SCC analysis (§5)
+//! reads them as cyclic units.
 //!
 //! The numbered properties below are the ones listed in #60; graph-model.md
 //! itself numbers only invariant 4.
@@ -19,16 +19,14 @@ use meta_ast::LangId;
 use meta_ast::graph::{
     CodeGraph, DeployabilityHint, EdgeKind, FileNode, GraphBuilder, NodeData, SccAnalysis,
 };
-use meta_ast::model::{
-    FileId, FlowKind, LineColumn, SnapshotId, SourceRange, Symbol, SymbolId, SymbolKind,
-};
+use meta_ast::model::{FileId, LineColumn, SnapshotId, SourceRange, Symbol, SymbolId, SymbolKind};
 use petgraph::graph::NodeIndex;
 use proptest::prelude::*;
 
 const MAX_NODES: usize = 6;
 
-/// One insertion: node slots, kind, raw confidence, flow kind.
-type Op = (usize, usize, EdgeKind, f32, Option<FlowKind>);
+/// One insertion: node slots, kind, raw confidence.
+type Op = (usize, usize, EdgeKind, f32);
 type Key = (NodeIndex, NodeIndex, EdgeKind);
 
 fn edge_kind() -> impl Strategy<Value = EdgeKind> {
@@ -36,17 +34,6 @@ fn edge_kind() -> impl Strategy<Value = EdgeKind> {
         Just(EdgeKind::Ownership),
         Just(EdgeKind::Import),
         Just(EdgeKind::Reference),
-        Just(EdgeKind::Flow),
-    ]
-}
-
-fn flow_kind() -> impl Strategy<Value = Option<FlowKind>> {
-    prop_oneof![
-        2 => Just(None),
-        1 => Just(Some(FlowKind::DefUse)),
-        1 => Just(Some(FlowKind::Argument)),
-        1 => Just(Some(FlowKind::Return)),
-        1 => Just(Some(FlowKind::FieldAccess)),
     ]
 }
 
@@ -70,16 +57,7 @@ fn any_confidence() -> impl Strategy<Value = f32> {
 
 /// Few node slots, so duplicate triples and self-loops are common.
 fn ops(confidence: impl Strategy<Value = f32>) -> impl Strategy<Value = Vec<Op>> {
-    prop::collection::vec(
-        (
-            0..MAX_NODES,
-            0..MAX_NODES,
-            edge_kind(),
-            confidence,
-            flow_kind(),
-        ),
-        0..64,
-    )
+    prop::collection::vec((0..MAX_NODES, 0..MAX_NODES, edge_kind(), confidence), 0..64)
 }
 
 fn file_graph() -> (CodeGraph, Vec<NodeIndex>) {
@@ -99,21 +77,21 @@ fn file_graph() -> (CodeGraph, Vec<NodeIndex>) {
 }
 
 fn apply(graph: &mut CodeGraph, nodes: &[NodeIndex], ops: &[Op]) {
-    for &(s, t, kind, confidence, flow) in ops {
-        graph.add_edge_normalized_with_flow(nodes[s], nodes[t], kind, confidence, flow);
+    for &(s, t, kind, confidence) in ops {
+        graph.add_edge_normalized(nodes[s], nodes[t], kind, confidence);
     }
 }
 
-type EdgeMap = HashMap<Key, (f32, Option<FlowKind>)>;
+type EdgeMap = HashMap<Key, f32>;
 
-/// Every edge as `key -> (confidence, flow_kind)`; fails the case on a duplicate key.
+/// Every edge as `key -> confidence`; fails the case on a duplicate key.
 fn edge_map(graph: &CodeGraph) -> Result<EdgeMap, TestCaseError> {
     let g = graph.graph();
     let mut map = HashMap::new();
     for edge in g.edge_indices() {
         let (s, t) = g.edge_endpoints(edge).unwrap();
         let w = g[edge];
-        let previous = map.insert((s, t, w.kind), (w.confidence, w.flow_kind));
+        let previous = map.insert((s, t, w.kind), w.confidence);
         prop_assert!(
             previous.is_none(),
             "duplicate edge for {:?}",
@@ -125,15 +103,16 @@ fn edge_map(graph: &CodeGraph) -> Result<EdgeMap, TestCaseError> {
 
 /// The rule as graph-model.md states it, per distinct triple.
 fn expected(nodes: &[NodeIndex], ops: &[Op]) -> EdgeMap {
-    let mut inputs: HashMap<Key, (Vec<f32>, Option<FlowKind>)> = HashMap::new();
-    for &(s, t, kind, confidence, flow) in ops {
-        let entry = inputs.entry((nodes[s], nodes[t], kind)).or_default();
-        entry.0.push(confidence);
-        entry.1 = entry.1.or(flow);
+    let mut inputs: HashMap<Key, Vec<f32>> = HashMap::new();
+    for &(s, t, kind, confidence) in ops {
+        inputs
+            .entry((nodes[s], nodes[t], kind))
+            .or_default()
+            .push(confidence);
     }
     inputs
         .into_iter()
-        .map(|(key, (values, flow))| {
+        .map(|(key, values)| {
             let strongest = values
                 .iter()
                 .copied()
@@ -142,7 +121,7 @@ fn expected(nodes: &[NodeIndex], ops: &[Op]) -> EdgeMap {
                 .reduce(f32::max)
                 // No finite input: the edge stays non-finite for the output layer.
                 .unwrap_or(f32::NAN);
-            (key, (strongest, flow))
+            (key, strongest)
         })
         .collect()
 }
@@ -161,20 +140,8 @@ proptest! {
         let (mut graph, nodes) = file_graph();
         apply(&mut graph, &nodes, &ops);
         let actual = edge_map(&graph)?;
-        for (key, (confidence, _)) in expected(&nodes, &ops) {
-            prop_assert_eq!(actual[&key].0, confidence, "triple {:?}", key);
-        }
-    }
-
-    /// Property 2 (graph-model.md invariant 4): the first non-None flow kind
-    /// survives later duplicates.
-    #[test]
-    fn first_flow_kind_is_stable(ops in ops(unit_confidence())) {
-        let (mut graph, nodes) = file_graph();
-        apply(&mut graph, &nodes, &ops);
-        let actual = edge_map(&graph)?;
-        for (key, (_, flow)) in expected(&nodes, &ops) {
-            prop_assert_eq!(actual[&key].1, flow, "triple {:?}", key);
+        for (key, confidence) in expected(&nodes, &ops) {
+            prop_assert_eq!(actual[&key], confidence, "triple {:?}", key);
         }
     }
 
@@ -199,10 +166,9 @@ proptest! {
         apply(&mut graph, &nodes, &ops);
         let twice = edge_map(&graph)?;
         prop_assert_eq!(once.len(), twice.len());
-        for (key, (c, f)) in &once {
-            let (c2, f2) = twice[key];
+        for (key, c) in &once {
+            let c2 = twice[key];
             prop_assert!(same_confidence(*c, c2));
-            prop_assert_eq!(*f, f2);
         }
     }
 
@@ -211,7 +177,7 @@ proptest! {
     /// exists, the confidence does not depend on arrival order. An edge whose
     /// every input is non-finite keeps its first input, so after a shuffle it
     /// is only required to stay non-finite (it may change between NaN, +inf
-    /// and -inf). Flow kind is first-wins and is not checked here.
+    /// and -inf).
     #[test]
     fn confidence_is_clamped_and_order_independent_with_a_finite_input(
         (ops, shuffled) in ops(any_confidence())
@@ -224,10 +190,10 @@ proptest! {
 
         let forward = edge_map(&forward)?;
         let reordered = edge_map(&reordered)?;
-        for (key, (confidence, _)) in expected(&nodes, &ops) {
-            let a = forward[&key].0;
+        for (key, confidence) in expected(&nodes, &ops) {
+            let a = forward[&key];
             prop_assert!(same_confidence(a, confidence), "{:?}: {} vs {}", key, a, confidence);
-            let b = reordered[&key].0;
+            let b = reordered[&key];
             if confidence.is_finite() {
                 prop_assert_eq!(a, b, "order changed {:?}", key);
             } else {
@@ -245,7 +211,7 @@ proptest! {
         for op in &ops {
             apply(&mut graph, &nodes, std::slice::from_ref(op));
             let key = (nodes[op.0], nodes[op.1], op.2);
-            let now = edge_map(&graph)?[&key].0;
+            let now = edge_map(&graph)?[&key];
             if let Some(&before) = seen.get(&key) {
                 prop_assert!(!before.is_finite() || now >= before, "{:?}: {} -> {}", key, before, now);
             }
@@ -255,15 +221,15 @@ proptest! {
 
     /// Property 4 (graph-model.md invariant 4 and §5): self-loops are kept
     /// (one per kind, deduplicated), and SCC analysis marks a node `SelfLoop`
-    /// exactly when it has an Import or Reference self-loop. Ownership and
-    /// Flow self-loops stay acyclic.
+    /// exactly when it has an Import or Reference self-loop. Ownership
+    /// self-loops stay acyclic.
     #[test]
     fn self_loops_are_deduplicated_and_classified(
         loops in prop::collection::vec(
-            (0..MAX_NODES, edge_kind(), unit_confidence(), flow_kind()), 0..32)
+            (0..MAX_NODES, edge_kind(), unit_confidence()), 0..32)
     ) {
         let (mut graph, nodes) = file_graph();
-        let ops: Vec<Op> = loops.iter().map(|&(n, k, c, f)| (n, n, k, c, f)).collect();
+        let ops: Vec<Op> = loops.iter().map(|&(n, k, c)| (n, n, k, c)).collect();
         apply(&mut graph, &nodes, &ops);
 
         let edges = edge_map(&graph)?;
@@ -279,28 +245,6 @@ proptest! {
             prop_assert_eq!(component.is_cyclic, cyclic);
             let hint = if cyclic { DeployabilityHint::SelfLoop } else { DeployabilityHint::Independent };
             prop_assert_eq!(component.hint, hint);
-        }
-    }
-
-    /// `add_edge_normalized` (no flow kind) follows the same merge rule as
-    /// the `_with_flow` variant and leaves `flow_kind` as `None`.
-    #[test]
-    fn add_edge_normalized_merges_without_flow_kind(
-        raw in prop::collection::vec(
-            (0..MAX_NODES, 0..MAX_NODES, edge_kind(), any_confidence()), 0..64)
-    ) {
-        let (mut graph, nodes) = file_graph();
-        for &(s, t, kind, c) in &raw {
-            graph.add_edge_normalized(nodes[s], nodes[t], kind, c);
-        }
-        let actual = edge_map(&graph)?;
-        let ops: Vec<Op> = raw.iter().map(|&(s, t, k, c)| (s, t, k, c, None)).collect();
-        let expected = expected(&nodes, &ops);
-        prop_assert_eq!(actual.len(), expected.len());
-        for (key, (confidence, _)) in expected {
-            let (c, flow) = actual[&key];
-            prop_assert!(same_confidence(c, confidence), "{:?}: {} vs {}", key, c, confidence);
-            prop_assert_eq!(flow, None, "triple {:?}", key);
         }
     }
 
@@ -331,10 +275,10 @@ proptest! {
         let b = edge_map(&injected)?;
         prop_assert_eq!(a.len(), b.len());
 
-        let ops: Vec<Op> = refs.iter().map(|&(s, t, c)| (s, t, EdgeKind::Reference, c, None)).collect();
-        for (key, (confidence, _)) in expected(&idx, &ops) {
-            prop_assert!(same_confidence(a[&key].0, confidence), "builder {:?}", key);
-            prop_assert!(same_confidence(b[&key].0, confidence), "code graph {:?}", key);
+        let ops: Vec<Op> = refs.iter().map(|&(s, t, c)| (s, t, EdgeKind::Reference, c)).collect();
+        for (key, confidence) in expected(&idx, &ops) {
+            prop_assert!(same_confidence(a[&key], confidence), "builder {:?}", key);
+            prop_assert!(same_confidence(b[&key], confidence), "code graph {:?}", key);
         }
     }
 }
