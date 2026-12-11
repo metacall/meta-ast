@@ -200,16 +200,6 @@ pub struct GraphArgs {
     #[arg(long, requires = "html")]
     pub open: bool,
 
-    /// Also emit a portable datagraph export (requires --features dataflow)
-    #[cfg(feature = "dataflow")]
-    #[arg(long)]
-    pub datagraph: bool,
-
-    /// Output file for the datagraph export (defaults to the graph output name plus `.datagraph.json`)
-    #[cfg(feature = "dataflow")]
-    #[arg(long, value_name = "FILE")]
-    pub datagraph_output: Option<std::path::PathBuf>,
-
     /// Enter watch mode: monitor the project and re-analyze on file changes
     #[cfg(feature = "watch")]
     #[arg(long)]

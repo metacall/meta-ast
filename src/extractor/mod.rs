@@ -99,8 +99,6 @@ pub struct ExtractionResult {
 #[derive(Debug, Default)]
 pub struct ExtractionIdGenerators {
     symbols: IdGenerator<SymbolId>,
-    #[cfg(feature = "dataflow")]
-    data_nodes: IdGenerator<crate::model::DataNodeId>,
 }
 
 impl ExtractionIdGenerators {
@@ -111,26 +109,11 @@ impl ExtractionIdGenerators {
     pub fn with_symbol_start(symbol_start: u32) -> Self {
         Self {
             symbols: IdGenerator::with_start(symbol_start),
-            #[cfg(feature = "dataflow")]
-            data_nodes: IdGenerator::new(),
-        }
-    }
-
-    #[cfg(feature = "dataflow")]
-    pub fn with_starts(symbol_start: u32, data_node_start: u32) -> Self {
-        Self {
-            symbols: IdGenerator::with_start(symbol_start),
-            data_nodes: IdGenerator::with_start(data_node_start),
         }
     }
 
     pub fn symbols(&self) -> &IdGenerator<SymbolId> {
         &self.symbols
-    }
-
-    #[cfg(feature = "dataflow")]
-    pub fn data_nodes(&self) -> &IdGenerator<crate::model::DataNodeId> {
-        &self.data_nodes
     }
 }
 
@@ -202,75 +185,18 @@ pub fn extract_with_id_gen(
 
 /// Map the file-local identifiers onto the shared generator.
 ///
-/// The new numbering follows the symbol and data node order inside the file,
+/// The new numbering follows the symbol order inside the file,
 /// which is deterministic for identical input.
 fn renumber(file: &mut FileExtraction, id_generators: &ExtractionIdGenerators) {
-    let symbol_map = if file.symbols.is_empty() {
-        HashMap::new()
-    } else {
-        let counter = IdGenerator::<SymbolId>::with_start(
-            id_generators.symbols.reserve(file.symbols.len() as u32),
-        );
-        let mut map = HashMap::with_capacity(file.symbols.len());
-        for symbol in &mut file.symbols {
-            let next = counter.next();
-            map.insert(symbol.id.to_raw(), next.to_raw());
-            symbol.id = next;
-        }
-        map
-    };
-
-    #[cfg(feature = "dataflow")]
-    renumber_data_nodes(file, id_generators, &symbol_map);
-
-    #[cfg(not(feature = "dataflow"))]
-    drop(symbol_map);
-}
-
-#[cfg(feature = "dataflow")]
-fn renumber_data_nodes(
-    file: &mut FileExtraction,
-    id_generators: &ExtractionIdGenerators,
-    symbol_map: &HashMap<u32, u32>,
-) {
-    use crate::model::DataNodeId;
-
-    if file.data_nodes.is_empty() {
-        file.flow_edges.clear();
+    if file.symbols.is_empty() {
         return;
     }
-
-    let counter = IdGenerator::<DataNodeId>::with_start(
-        id_generators
-            .data_nodes
-            .reserve(file.data_nodes.len() as u32),
+    let counter = IdGenerator::<SymbolId>::with_start(
+        id_generators.symbols.reserve(file.symbols.len() as u32),
     );
-    let mut node_map = HashMap::with_capacity(file.data_nodes.len());
-    for node in &mut file.data_nodes {
-        let next = counter.next();
-        node_map.insert(node.id.to_raw(), next.to_raw());
-        node.id = next;
-        node.symbol_id = node
-            .symbol_id
-            .and_then(|id| symbol_map.get(&id.to_raw()).copied())
-            .and_then(SymbolId::new);
+    for symbol in &mut file.symbols {
+        symbol.id = counter.next();
     }
-
-    let node_ids: HashMap<u32, DataNodeId> = node_map
-        .iter()
-        .filter_map(|(&old, &new)| Some((old, DataNodeId::new(new)?)))
-        .collect();
-    file.flow_edges.retain_mut(|edge| {
-        let (Some(source), Some(target)) = (
-            node_ids.get(&edge.source.to_raw()).copied(),
-            node_ids.get(&edge.target.to_raw()).copied(),
-        ) else {
-            return false;
-        };
-        edge.source = source;
-        edge.target = target;
-        true
-    });
 }
 
 fn extract_single_file(
@@ -431,10 +357,6 @@ fn extract_source(
         }
     };
 
-    #[cfg(feature = "dataflow")]
-    let (data_nodes, flow_edges) =
-        crate::language::dataflow::extract_dataflow(lang, &tree, source, &id_generators.data_nodes);
-
     let mut out = FileExtraction::empty(path.to_path_buf(), lang);
     out.symbols = symbols;
     out.imports = imports;
@@ -453,11 +375,6 @@ fn extract_source(
     #[cfg(feature = "metacall-deploy")]
     {
         out.call_sites = call_sites;
-    }
-    #[cfg(feature = "dataflow")]
-    {
-        out.data_nodes = data_nodes;
-        out.flow_edges = flow_edges;
     }
     out
 }
@@ -729,15 +646,6 @@ mod tests {
     fn extraction_id_generators_accessors() {
         let id_generators = ExtractionIdGenerators::with_symbol_start(100);
         assert_eq!(id_generators.symbols().next(), SymbolId::new(100).unwrap());
-        #[cfg(feature = "dataflow")]
-        {
-            let dual = ExtractionIdGenerators::with_starts(200, 300);
-            assert_eq!(dual.symbols().next(), SymbolId::new(200).unwrap());
-            assert_eq!(
-                dual.data_nodes().next(),
-                crate::model::DataNodeId::new(300).unwrap()
-            );
-        }
     }
 
     #[test]

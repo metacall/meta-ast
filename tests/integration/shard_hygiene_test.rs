@@ -43,15 +43,10 @@ fn analyzed_project() -> Analyzed {
 }
 
 fn edge_counts(graph: &CodeGraph) -> BTreeMap<EdgeKind, usize> {
-    [
-        EdgeKind::Ownership,
-        EdgeKind::Import,
-        EdgeKind::Reference,
-        EdgeKind::Flow,
-    ]
-    .into_iter()
-    .map(|kind| (kind, graph.edges_of_kind(kind).count()))
-    .collect()
+    [EdgeKind::Ownership, EdgeKind::Import, EdgeKind::Reference]
+        .into_iter()
+        .map(|kind| (kind, graph.edges_of_kind(kind).count()))
+        .collect()
 }
 
 /// The same edge reached two shards, so the index stored cross-file edges

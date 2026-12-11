@@ -69,11 +69,6 @@ pub fn graph(args: GraphArgs) -> anyhow::Result<ExitCode> {
     }
     emit_graph(&analysis, &config)?;
 
-    #[cfg(feature = "dataflow")]
-    if args.datagraph {
-        emit_datagraph(&analysis, &args)?;
-    }
-
     Ok(ExitCode::SUCCESS)
 }
 
@@ -149,42 +144,4 @@ fn log_rebuild(
         unchanged = change_set.files_unchanged,
         "Re-analyzed",
     );
-}
-
-/// Write the portable datagraph export next to the graph output.
-#[cfg(feature = "dataflow")]
-fn emit_datagraph(
-    analysis: &crate::pipeline::GraphAnalysis,
-    args: &GraphArgs,
-) -> anyhow::Result<()> {
-    use crate::sink::GraphSink;
-
-    let export = crate::output::graph::GraphOutput::from_graph(
-        &analysis.graph,
-        Some(&analysis.scc),
-        analysis.snapshot_id.to_raw() as u64,
-    );
-    tracing::info!(
-        schema_version = export.schema_version,
-        node_count = export.metadata.node_count,
-        "Exporting datagraph"
-    );
-
-    // The datagraph has its own path. Reusing -o would make the two exports
-    // overwrite each other, and deriving only the file name would drop the
-    // graph output's directory.
-    let output_path = match (&args.datagraph_output, &args.output) {
-        (Some(explicit), _) => explicit.clone(),
-        (None, Some(graph_output)) => {
-            let stem = graph_output
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().to_string())
-                .unwrap_or_else(|| "datagraph".to_string());
-            graph_output.with_file_name(format!("{stem}.datagraph.json"))
-        }
-        (None, None) => PathBuf::from("datagraph.json"),
-    };
-    tracing::info!(path = %output_path.display(), "Writing datagraph export");
-    let sink = crate::sink::JsonSink::new(Some(output_path));
-    sink.emit(&export)
 }

@@ -57,7 +57,6 @@ jobs:
           cargo check --no-default-features
           cargo check --no-default-features --features watch
           cargo check --no-default-features --features metacall-deploy
-          cargo check --no-default-features --features dataflow
           cargo check --all-features
 
   build:

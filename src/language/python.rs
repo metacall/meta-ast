@@ -118,44 +118,6 @@ define_language_pack!(
         import: PYTHON_IMPORT_QUERY_STR,
         reference: PYTHON_REFERENCE_QUERY_STR,
     },
-    dataflow: {
-        static: PYTHON_DATAFLOW_QUERY,
-        accessor: python_dataflow_query,
-        query: r#"
-; Assignments
-(assignment
-  left: (identifier) @def.var)
-(augmented_assignment
-  left: (identifier) @def.var)
-(for_statement
-  left: (identifier) @def.var)
-
-; Function parameters
-(parameters
-  (identifier) @def.param)
-(parameters
-  (default_parameter
-    name: (identifier) @def.param))
-
-; Usages in expression context
-(call
-  function: (identifier) @use.var)
-(argument_list
-  (identifier) @use.var)
-(binary_operator
-  (identifier) @use.var)
-(return_statement
-  (identifier) @use.var)
-(assignment
-  right: (identifier) @use.var)
-(expression_statement
-  (identifier) @use.var)
-(attribute
-  object: (identifier) @use.var)
-(subscript
-  value: (identifier) @use.var)
-"#,
-    },
     import_statement_kinds: ["import_statement", "import_from_statement"],
     class_like_parents: ["class_definition"],
     ancestors: [],
@@ -285,24 +247,6 @@ define_language_pack!(
                 );
             }
 
-
-            #[cfg(feature = "dataflow")]
-            #[test]
-            fn python_dataflow_extracts_assignments_and_parameters() {
-                let src = b"def add(x, y):\n    result = x + y\n    return result\n";
-                let tree = parse(src);
-                let id_gen = crate::model::IdGenerator::new();
-                let (nodes, edges) = super::extract_python_dataflow(&tree, src, &id_gen);
-
-                let names: Vec<Option<&str>> = nodes.iter().map(|n| n.name.as_deref()).collect();
-                assert!(names.contains(&Some("x")));
-                assert!(names.contains(&Some("y")));
-                assert!(names.contains(&Some("result")));
-
-                assert!(!edges.is_empty(), "should extract def-use flow edges");
-                assert_eq!(edges[0].kind, crate::model::FlowKind::DefUse);
-            }
-
             fn symbol_names(symbols: &[crate::language::RawSymbol<'_>]) -> Vec<String> {
                 symbols.iter().map(|s| s.name.to_string()).collect()
             }
@@ -391,43 +335,5 @@ define_language_pack!(
                 assert_eq!(imports[0].symbol.as_deref(), Some("c"));
                 assert_eq!(imports[0].alias.as_deref(), Some("d"));
             }
-
-            #[cfg(feature = "dataflow")]
-            #[test]
-            fn python_dataflow_for_loop_assignment() {
-                let src = b"def calc():\n    total = 0\n    for i in items:\n        total += i\n";
-                let tree = parse(src);
-                let id_gen = crate::model::IdGenerator::new();
-                let (nodes, _edges) = super::extract_python_dataflow(&tree, src, &id_gen);
-
-                let names: Vec<Option<&str>> = nodes.iter().map(|n| n.name.as_deref()).collect();
-                assert!(names.contains(&Some("total")));
-                assert!(names.contains(&Some("i")));
-            }
     },
 );
-
-// ── Dataflow extraction ─────────────────────────────────────────────
-
-/// Python AST node kinds that introduce a new intra-procedural scope.
-#[cfg(feature = "dataflow")]
-pub(crate) const PYTHON_FUNCTION_KINDS: &[&str] = &["function_definition"];
-
-/// Extract data nodes and flow edges from a Python parse tree.
-#[cfg(feature = "dataflow")]
-pub fn extract_python_dataflow(
-    tree: &tree_sitter::Tree,
-    source: &[u8],
-    id_gen: &crate::model::IdGenerator<crate::model::DataNodeId>,
-) -> (Vec<crate::model::DataNode>, Vec<crate::model::FlowEdge>) {
-    let Some(query) = python_dataflow_query() else {
-        return (Vec::new(), Vec::new());
-    };
-    crate::language::common::extract_def_use_dataflow(
-        tree,
-        source,
-        query,
-        PYTHON_FUNCTION_KINDS,
-        id_gen,
-    )
-}

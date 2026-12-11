@@ -542,48 +542,6 @@ fn bench_postbuild_edge_normalization(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark adding Data nodes and Flow edges to the graph.
-fn bench_dataflow_nodes_and_edges(c: &mut Criterion) {
-    let mut group = c.benchmark_group("dataflow_nodes_edges");
-
-    for size in [100, 1000, 5000].iter() {
-        group.bench_with_input(BenchmarkId::from_parameter(size), size, |b, &size| {
-            b.iter(|| {
-                let mut graph = meta_ast::graph::CodeGraph::new(SnapshotId::new(1).unwrap());
-                let mut node_indices = Vec::with_capacity(size);
-                for i in 0..size {
-                    let dnode = NodeData::Data(meta_ast::graph::node::DataGraphNode {
-                        id: meta_ast::model::DataNodeId::new(i as u32 + 1).unwrap(),
-                        symbol_id: None,
-                        name: Some(format!("v_{}", i)),
-                        scope: meta_ast::model::DataScope::Local,
-                        type_hint: None,
-                        source_range: SourceRange {
-                            byte_start: 0,
-                            byte_end: 0,
-                            start: LineColumn { line: 0, column: 0 },
-                            end: LineColumn { line: 0, column: 0 },
-                        },
-                    });
-                    let idx = graph.add_node(dnode);
-                    node_indices.push(idx);
-                }
-                for i in 0..(size - 1) {
-                    graph.add_edge_normalized(
-                        node_indices[i],
-                        node_indices[i + 1],
-                        EdgeKind::Flow,
-                        1.0,
-                    );
-                }
-                black_box((graph.node_count(), graph.edge_count()));
-            });
-        });
-    }
-
-    group.finish();
-}
-
 /// One synthetic project, ready for a scope cache build.
 struct ScopeFixture {
     extractions: Vec<std::sync::Arc<meta_ast::FileExtraction>>,
@@ -679,7 +637,6 @@ criterion_group!(
     bench_ownership_graph_only,
     bench_datagraph_export,
     bench_full_datagraph_pipeline,
-    bench_dataflow_nodes_and_edges,
     bench_postbuild_edge_normalization,
 );
 criterion_main!(graph_benches);

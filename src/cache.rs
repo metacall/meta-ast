@@ -72,16 +72,6 @@ impl ExtractionCache {
         )
     }
 
-    /// Find the highest raw data node ID allocated across all cached files.
-    #[cfg(feature = "dataflow")]
-    pub fn max_data_node_id(&self) -> u32 {
-        max_raw(
-            self.extractions
-                .values()
-                .flat_map(|ext| ext.data_nodes.iter().map(|d| d.id.to_raw())),
-        )
-    }
-
     /// Update or insert a file's fingerprint and shared extraction.
     pub fn update(&mut self, path: PathBuf, fp: Fingerprint, extraction: Arc<FileExtraction>) {
         self.fingerprints.insert(path.clone(), fp);

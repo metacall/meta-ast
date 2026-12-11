@@ -47,13 +47,12 @@ Graph construction, Tarjan SCC, edge deduplication, and node lookup at scale:
 | full_pipeline/python_extraction_to_scc | 149 us |
 | ownership_graph_only/5000 | 1.03 ms |
 
-## Datagraph and dataflow
+## Graph export
 
 | Benchmark | Time |
 |---|---|
 | datagraph_export/1000 | 325 us |
 | datagraph_pipeline/python_to_datagraph | 155 us |
-| dataflow_nodes_edges/5000 | 344 us |
 
 ## Incremental re-analysis
 

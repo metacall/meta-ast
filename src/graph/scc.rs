@@ -320,39 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn scc_flow_self_loop_not_cyclic() {
-        let mut graph = DiGraph::new();
-        let a = graph.add_node(make_symbol_node(1, "a", 0));
-
-        graph.add_edge(a, a, make_edge(EdgeKind::Flow));
-
-        let analysis = SccAnalysis::analyze(&graph);
-
-        assert!(!analysis.has_cycles());
-        let comp = &analysis.components[0];
-        assert!(!comp.is_cyclic);
-        assert_eq!(comp.hint, DeployabilityHint::Independent);
-    }
-
-    #[test]
-    fn scc_flow_edge_not_external_dependency() {
-        let mut graph = DiGraph::new();
-        let a = graph.add_node(make_symbol_node(1, "a", 0));
-        let b = graph.add_node(make_symbol_node(2, "b", 0));
-
-        // Only dependency between the two nodes is a Flow edge.
-        graph.add_edge(a, b, make_edge(EdgeKind::Flow));
-
-        let analysis = SccAnalysis::analyze(&graph);
-
-        assert_eq!(analysis.components.len(), 2);
-        assert!(!analysis.has_cycles());
-        for comp in &analysis.components {
-            assert_eq!(comp.hint, DeployabilityHint::Independent);
-        }
-    }
-
-    #[test]
     fn scc_multiple_cycles() {
         let mut graph = DiGraph::new();
         let a = graph.add_node(make_symbol_node(1, "a", 0));

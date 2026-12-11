@@ -1,24 +1,21 @@
 //! Graph output serialization for dependency analysis results.
 //!
 //! Provides JSON serialization of the dependency graph, SCC analysis,
-//! deployability hints, and the portable DataGraph contract for external
-//! consumers (sinks, dashboards, CLI output).
+//! and deployability hints for external consumers (dashboards, CLI output).
 
 use serde::Serialize;
 
 use crate::graph::CodeGraph;
-use crate::graph::edge::EdgeKind;
 use crate::graph::node::NodeData;
 use crate::graph::scc::{DeployabilityHint, SccAnalysis};
 
 /// Version of the graph export schema.
 /// Incremented on breaking changes to the serialized structure.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Complete graph analysis output for serialization.
 ///
-/// Serves both the CLI `graph` output (with SCC/deployability) and the
-/// `--datagraph` sink export (where SCC analysis is optional).
+/// Serves the CLI `graph` output (with SCC/deployability).
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct GraphOutput {
@@ -26,7 +23,7 @@ pub struct GraphOutput {
     pub schema_version: u32,
     /// Analysis metadata
     pub metadata: GraphMetadata,
-    /// Graph nodes (files, symbols, externals, data)
+    /// Graph nodes (files, symbols, externals)
     pub nodes: Vec<SerializedNode>,
     /// Graph edges with kinds
     pub edges: Vec<SerializedEdge>,
@@ -52,8 +49,6 @@ pub struct GraphMetadata {
     pub file_count: usize,
     /// Number of symbol nodes
     pub symbol_count: usize,
-    /// Number of data-bearing nodes
-    pub data_node_count: usize,
     /// Edges whose confidence was not finite and was normalized to `0.0`
     pub invalid_confidence_edges: usize,
 }
@@ -64,7 +59,7 @@ pub struct GraphMetadata {
 pub struct SerializedNode {
     /// Node index in the graph
     pub id: usize,
-    /// Node kind: "file", "symbol", "external", or "data"
+    /// Node kind: "file", "symbol", or "external"
     pub kind: String,
     /// File or external path.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,7 +73,7 @@ pub struct SerializedNode {
     /// Language identifier (for file/external nodes)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Symbol or data node name
+    /// Symbol name
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Symbol kind (for symbol nodes)
@@ -87,12 +82,6 @@ pub struct SerializedNode {
     /// Visibility (for symbol nodes)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,
-    /// Data scope classification (local, parameter, member, etc.)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data_scope: Option<String>,
-    /// Type hint or annotation (for data nodes)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub type_hint: Option<String>,
 }
 
 /// Serialized edge representation.
@@ -103,7 +92,7 @@ pub struct SerializedEdge {
     pub source: usize,
     /// Target node index
     pub target: usize,
-    /// Edge kind: "ownership", "import", "reference", or "flow"
+    /// Edge kind: "ownership", "import", or "reference"
     pub kind: String,
     /// Confidence score in the range 0.0-1.0.
     ///
@@ -111,9 +100,6 @@ pub struct SerializedEdge {
     /// value is corruption and is written as `0.0` (see
     /// `GraphMetadata::invalid_confidence_edges`).
     pub confidence: f32,
-    /// Flow kind for dataflow edges (def_use, argument, return, field_access)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub flow_kind: Option<String>,
 }
 
 /// Serialized SCC representation.
@@ -191,7 +177,6 @@ impl GraphOutput {
 
         let mut file_count = 0;
         let mut symbol_count = 0;
-        let mut data_node_count = 0;
         let mut invalid_confidence_edges = 0;
 
         for node_data in g.node_weights() {
@@ -199,7 +184,6 @@ impl GraphOutput {
                 NodeData::File(_) => file_count += 1,
                 NodeData::Symbol(_) => symbol_count += 1,
                 NodeData::External(_) => {}
-                NodeData::Data(_) => data_node_count += 1,
             }
         }
         for edge_data in g.edge_weights() {
@@ -215,7 +199,6 @@ impl GraphOutput {
             scc_count,
             file_count,
             symbol_count,
-            data_node_count,
             invalid_confidence_edges,
         }
     }
@@ -245,8 +228,6 @@ impl GraphOutput {
             name: crate::graph::naming::node_display_name(node_data).map(str::to_string),
             symbol_kind: None,
             visibility: None,
-            data_scope: None,
-            type_hint: None,
         };
 
         match node_data {
@@ -265,10 +246,6 @@ impl GraphOutput {
             }
             NodeData::External(external) => {
                 node.path = Some(external.raw_path.clone());
-            }
-            NodeData::Data(data) => {
-                node.data_scope = Some(data.scope.as_str().to_string());
-                node.type_hint = data.type_hint.clone();
             }
         }
 
@@ -290,18 +267,11 @@ impl GraphOutput {
                     0.0
                 };
 
-                let flow_kind = if edge_data.kind == EdgeKind::Flow {
-                    edge_data.flow_kind.map(|fk| fk.as_str().to_string())
-                } else {
-                    None
-                };
-
                 Some(SerializedEdge {
                     source: source.index(),
                     target: target.index(),
                     kind: edge_data.kind.as_str().to_string(),
                     confidence,
-                    flow_kind,
                 })
             })
             .collect();
@@ -371,7 +341,7 @@ pub fn serialize_graph(
 ///
 /// Insertion order depends on how the graph was built; the output order must
 /// not. Files group first (paths), then symbols (defining file, name), then
-/// externals and data nodes (names).
+/// externals (names).
 fn node_sort_key(node: &SerializedNode) -> (u8, &str, &str, usize) {
     let rank = match node.kind.as_str() {
         "file" => 0,
@@ -394,9 +364,10 @@ fn node_sort_key(node: &SerializedNode) -> (u8, &str, &str, usize) {
 mod tests {
     use super::*;
     use crate::graph::GraphBuilder;
+    use crate::graph::edge::EdgeKind;
     use crate::graph::node::{FileNode, SymbolNode};
     use crate::language::LangId;
-    use crate::model::{DataNodeId, DataScope, FlowKind, LineColumn, SnapshotId, SourceRange};
+    use crate::model::{LineColumn, SnapshotId, SourceRange};
     use crate::output::OutputFormat;
     use std::path::PathBuf;
 
@@ -433,7 +404,6 @@ mod tests {
         assert_eq!(output.schema_version, SCHEMA_VERSION);
         assert_eq!(output.metadata.file_count, 1);
         assert_eq!(output.metadata.symbol_count, 0);
-        assert_eq!(output.metadata.data_node_count, 0);
         assert_eq!(output.metadata.scc_count, 0);
         assert_eq!(output.nodes.len(), 1);
         assert_eq!(output.nodes[0].kind, "file");
@@ -474,7 +444,7 @@ mod tests {
         let json = serialize_graph(&graph, &scc, 1, &OutputFormat::Json).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(parsed["schema_version"], 2);
+        assert_eq!(parsed["schema_version"], SCHEMA_VERSION);
         assert!(parsed["metadata"].is_object());
         assert!(parsed["nodes"].is_array());
         assert!(parsed["edges"].is_array());
@@ -495,7 +465,7 @@ mod tests {
 
         assert!(json.contains("\"node_count\":0"));
         assert!(json.contains("\"edge_count\":0"));
-        assert!(json.contains("\"schema_version\":2"));
+        assert!(json.contains(&format!("\"schema_version\":{SCHEMA_VERSION}")));
     }
 
     #[test]
@@ -513,97 +483,6 @@ mod tests {
         let _sccs = &parsed["sccs"];
         // Verify deployability stats exist
         let _deploy = &parsed["deployability"];
-    }
-
-    // ── Data node serialization tests ───────────────────────────────
-
-    #[test]
-    fn data_node_serializes_with_correct_fields() {
-        use crate::graph::node::DataGraphNode;
-        let mut graph = CodeGraph::new(SnapshotId::new(1).unwrap());
-        let dnode = DataGraphNode {
-            id: DataNodeId::new(10).unwrap(),
-            symbol_id: None,
-            name: Some("local_var".into()),
-            scope: DataScope::Local,
-            type_hint: Some("u32".into()),
-            source_range: sample_source_range(),
-        };
-        graph.add_node(NodeData::Data(dnode));
-        let scc = sample_scc_analysis();
-
-        let output = GraphOutput::from_graph(&graph, Some(&scc), 1);
-        assert_eq!(output.metadata.data_node_count, 1);
-        assert_eq!(output.nodes[0].kind, "data");
-        assert_eq!(output.nodes[0].name.as_deref(), Some("local_var"));
-        assert_eq!(output.nodes[0].data_scope.as_deref(), Some("local"));
-        assert_eq!(output.nodes[0].type_hint.as_deref(), Some("u32"));
-        assert!(output.nodes[0].symbol_kind.is_none());
-        assert!(output.nodes[0].visibility.is_none());
-    }
-
-    #[test]
-    fn flow_edge_serializes_with_flow_kind() {
-        use crate::graph::node::DataGraphNode;
-        let mut graph = CodeGraph::new(SnapshotId::new(1).unwrap());
-        let src = graph.add_node(NodeData::Data(DataGraphNode {
-            id: DataNodeId::new(1).unwrap(),
-            symbol_id: None,
-            name: Some("x".into()),
-            scope: DataScope::Local,
-            type_hint: None,
-            source_range: sample_source_range(),
-        }));
-        let dst = graph.add_node(NodeData::Data(DataGraphNode {
-            id: DataNodeId::new(2).unwrap(),
-            symbol_id: None,
-            name: Some("y".into()),
-            scope: DataScope::Parameter,
-            type_hint: None,
-            source_range: sample_source_range(),
-        }));
-        graph.add_edge_normalized_with_flow(
-            src,
-            dst,
-            EdgeKind::Flow,
-            0.9,
-            Some(FlowKind::Argument),
-        );
-        let scc = sample_scc_analysis();
-
-        let output = GraphOutput::from_graph(&graph, Some(&scc), 1);
-        assert_eq!(output.edges.len(), 1);
-        assert_eq!(output.edges[0].kind, "flow");
-        assert_eq!(output.edges[0].confidence, 0.9);
-        assert_eq!(output.edges[0].flow_kind.as_deref(), Some("argument"));
-    }
-
-    #[test]
-    fn flow_edge_without_flow_kind_omits_field() {
-        use crate::graph::node::DataGraphNode;
-        let mut graph = CodeGraph::new(SnapshotId::new(1).unwrap());
-        let src = graph.add_node(NodeData::Data(DataGraphNode {
-            id: DataNodeId::new(1).unwrap(),
-            symbol_id: None,
-            name: Some("a".into()),
-            scope: DataScope::Local,
-            type_hint: None,
-            source_range: sample_source_range(),
-        }));
-        let dst = graph.add_node(NodeData::Data(DataGraphNode {
-            id: DataNodeId::new(2).unwrap(),
-            symbol_id: None,
-            name: Some("b".into()),
-            scope: DataScope::Local,
-            type_hint: None,
-            source_range: sample_source_range(),
-        }));
-        graph.add_edge_normalized(src, dst, EdgeKind::Flow, 1.0);
-        let scc = sample_scc_analysis();
-
-        let output = GraphOutput::from_graph(&graph, Some(&scc), 1);
-        assert_eq!(output.edges[0].flow_kind, None);
-        assert_eq!(output.edges[0].confidence, 1.0);
     }
 
     // ── Light mode (no SCC) tests ───────────────────────────────────
@@ -680,7 +559,7 @@ mod tests {
         let scc = sample_scc_analysis();
 
         let output = GraphOutput::from_graph(&graph, Some(&scc), 1);
-        let valid_kinds = ["ownership", "import", "reference", "flow"];
+        let valid_kinds = ["ownership", "import", "reference"];
         for edge in &output.edges {
             assert!(
                 valid_kinds.contains(&edge.kind.as_str()),

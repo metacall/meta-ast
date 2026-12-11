@@ -64,7 +64,6 @@
 ## 4. Feature flags
 
 - `watch` - debounced file-system watch mode with incremental re-analysis and BLAKE3 fingerprinting.
-- `dataflow` - data/flow node tracking and def-use graph extraction.
 - `metacall-deploy` - includes deploy scanner/manifest/mesh generators for MetaCall deployment manifest generation.
 
 ## 5. Recommended additions

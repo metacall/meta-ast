@@ -85,7 +85,6 @@ tempfile = "3.27"
 [features]
 default = []
 metacall-deploy = []
-dataflow = []
 watch = ["dep:notify", "dep:notify-debouncer-mini"]
 
 [profile.bench]

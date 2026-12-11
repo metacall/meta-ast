@@ -29,23 +29,17 @@ Exit gates:
 3. ReferenceEdges appear in graph output with confidence scores in cross-file
    resolution tests.
 
-## Phase 3 - Datagraph & optional sink [COMPLETE]
+## Phase 3 - Graph export contract [COMPLETE]
 
 Goals:
 
-- Extend model with optional data/flow nodes (DataNode, FlowEdge, DataScope, FlowKind).
-- Implement intra-procedural def-use extraction for Rust (let bindings, parameters).
-- Provide portable graph export contract with schema versioning. The graph document carries `SCHEMA_VERSION` and the shard format carries `SHARD_SCHEMA_VERSION` (5 as of this release).
-- Pluggable sink adapters (GraphSink trait + JsonSink).
-- CLI integration: `--datagraph` flag on graph subcommand.
-- Unified GraphOutput serialization (replaces separate datagraph module).
+- Provide portable graph export contract with schema versioning (`SCHEMA_VERSION = 3`, `SHARD_SCHEMA_VERSION = 6`; dataflow stub and sink trait removed in #137).
+- Unified `GraphOutput` serialization.
 
 Exit gates:
 
 1. Export format validated via integration tests (JSON roundtrip, field checks).
-2. Snapshot/version semantics documented and tested (SCHEMA_VERSION = 2).
-3. End-to-end pipeline extracts data nodes from real Rust fixtures.
-4. Flow edges created for def-use chains (param→usage, let→let shadowing).
+2. Snapshot/version semantics documented and tested (`SCHEMA_VERSION = 3`, `SHARD_SCHEMA_VERSION = 6`).
 
 ## Phase 4 - CLI polish, output formats, visualization [COMPLETE]
 
