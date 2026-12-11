@@ -86,7 +86,7 @@ pub enum OutputFormat {
 
 impl OutputFormat {
     /// Serialize a value to the chosen format.
-    pub fn serialize<T: Serialize>(&self, value: &T) -> anyhow::Result<String> {
+    pub fn serialize<T: Serialize>(&self, value: &T) -> Result<String, crate::Error> {
         match self {
             Self::Json => Ok(serde_json::to_string_pretty(value)?),
             Self::Yaml => Ok(yaml_serde::to_string(value)?),

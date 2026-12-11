@@ -12,8 +12,8 @@
 //! * `json`: a single machine-readable document with the counts and every
 //!   diagnostic, so tooling can consume the analysis failures.
 
-use crate::error::{Diagnostic, Error, Severity};
-use crate::model::SourceRange;
+use crate::error::Error;
+use crate::model::{Diagnostic, Severity, SourceRange};
 
 /// How many diagnostics make a run fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -187,7 +187,7 @@ pub fn report_diagnostics_with(
 /// The tripped-policy failure is already folded into the analysis document,
 /// so this covers the other failure kinds (invalid path, IO, config, parse).
 /// One JSON document on stderr keeps the machine channel clean for tooling.
-pub fn print_error_json(error: &anyhow::Error) {
+pub fn print_error_json(error: &Error) {
     #[derive(serde::Serialize)]
     struct ErrorDoc {
         error: ErrorDetail,
@@ -200,7 +200,7 @@ pub fn print_error_json(error: &anyhow::Error) {
 
     let doc = ErrorDoc {
         error: ErrorDetail {
-            message: format!("{error:#}"),
+            message: error.to_string(),
         },
     };
     let rendered = serde_json::to_string(&doc).expect("an error document is plain strings");

@@ -19,7 +19,7 @@ pub struct EmitConfig {
 ///
 /// If `config.output` is `Some(path)`, writes the serialized contents to that file.
 /// Otherwise, prints the contents directly to stdout.
-pub fn emit_inspect(symbols: &mut Vec<Symbol>, config: &EmitConfig) -> anyhow::Result<()> {
+pub fn emit_inspect(symbols: &mut Vec<Symbol>, config: &EmitConfig) -> Result<(), crate::Error> {
     let content = crate::output::inspect::serialize_inspect(symbols, &config.format)?;
     match &config.output {
         Some(path) => {
@@ -39,7 +39,7 @@ pub fn emit_inspect(symbols: &mut Vec<Symbol>, config: &EmitConfig) -> anyhow::R
 /// which case there is nothing for `config.open_browser` to open. Otherwise,
 /// the graph is serialized into the requested text format (JSON/YAML) and
 /// written to `config.output`, or printed to stdout.
-pub fn emit_graph(analysis: &GraphAnalysis, config: &EmitConfig) -> anyhow::Result<()> {
+pub fn emit_graph(analysis: &GraphAnalysis, config: &EmitConfig) -> Result<(), crate::Error> {
     if config.html {
         let html = crate::output::dashboard::to_graph_html(
             &analysis.graph,
@@ -75,7 +75,7 @@ pub fn emit_graph(analysis: &GraphAnalysis, config: &EmitConfig) -> anyhow::Resu
 }
 
 /// Hand the written dashboard to the operating system's default browser.
-fn open_in_browser(path: &std::path::Path) -> anyhow::Result<()> {
+fn open_in_browser(path: &std::path::Path) -> Result<(), crate::Error> {
     // A file URL keeps a non-UTF-8 path intact. `to_string_lossy` would
     // replace the unencodable bytes, and the OS handler expects a URL.
     let absolute = if path.is_absolute() {
@@ -101,7 +101,7 @@ fn open_in_browser(path: &std::path::Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::graph::{GraphBuilder, SccAnalysis};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{LineColumn, SnapshotId, SourceRange, Symbol, SymbolId, SymbolKind};
     use crate::output::OutputFormat;
 
