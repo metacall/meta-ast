@@ -58,7 +58,7 @@ pub fn symbols_to_inspect_output(symbols: Vec<Symbol>) -> InspectOutput {
 pub fn serialize_inspect(
     symbols: &mut Vec<Symbol>,
     format: &crate::output::OutputFormat,
-) -> anyhow::Result<String> {
+) -> Result<String, crate::Error> {
     let output = symbols_to_inspect_output(std::mem::take(symbols));
     format.serialize(&output)
 }
@@ -66,7 +66,7 @@ pub fn serialize_inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{LineColumn, SourceRange, SymbolId, SymbolKind};
     use crate::output::OutputFormat;
 
@@ -176,7 +176,7 @@ mod tests {
             id: crate::model::SymbolId::new(1).unwrap(),
             name: "encrypt".to_string(),
             kind: SymbolKind::Function,
-            language: crate::language::LangId::Python,
+            language: crate::model::LangId::Python,
             file_path: std::path::PathBuf::from("a.py"),
             source_range: crate::model::SourceRange {
                 byte_start: 0,

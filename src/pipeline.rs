@@ -1,18 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::error::Diagnostic;
 use crate::graph::{CodeGraph, GraphBuilder, SccAnalysis};
 use crate::input;
-use crate::language::LangId;
-use crate::model::{FileExtraction, SnapshotId};
-
-/// Metadata about a snapshot analysis run.
-#[derive(Debug, Clone)]
-pub struct SnapshotMeta {
-    pub id: SnapshotId,
-    pub datagraph_schema_version: u32,
-}
+use crate::model::{Diagnostic, FileExtraction, LangId, SnapshotId};
 
 /// Result of the full graph analysis pipeline.
 pub struct GraphAnalysis {
@@ -72,7 +63,7 @@ pub fn analyze_graph(
     root: &Path,
     snapshot_id: SnapshotId,
     languages: Option<&[LangId]>,
-) -> anyhow::Result<(GraphAnalysis, Vec<Diagnostic>)> {
+) -> Result<(GraphAnalysis, Vec<Diagnostic>), crate::Error> {
     let (files, mut discovery_diagnostics) =
         input::discover_files_with_diagnostics(root, languages)?;
     let extraction = crate::extractor::extract(&files);
@@ -90,12 +81,4 @@ pub fn analyze_graph(
     diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
 
     Ok((analysis, diagnostics))
-}
-
-/// Build a SnapshotMeta for the current analysis run.
-pub fn snapshot_meta(snapshot_id: SnapshotId) -> SnapshotMeta {
-    SnapshotMeta {
-        id: snapshot_id,
-        datagraph_schema_version: crate::output::graph::SCHEMA_VERSION,
-    }
 }

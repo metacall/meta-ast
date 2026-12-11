@@ -14,10 +14,10 @@
 //! - `attr_reader`, `alias`, `include`, and `extend` are not handled.
 //! - Extension-less `Gemfile` and `Rakefile` are not detected.
 
-use crate::language::LangId;
 use crate::language::import_resolver::simplified_path;
 use crate::language::pack::define_language_pack;
 use crate::language::{DefaultVisibility, DocCommentConfig};
+use crate::model::LangId;
 use std::path::{Path, PathBuf};
 
 fn resolve_ruby_candidate(path: PathBuf) -> Option<PathBuf> {

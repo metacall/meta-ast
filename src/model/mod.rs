@@ -8,13 +8,126 @@
 pub mod ids;
 pub mod output;
 
+use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 pub use ids::{FileId, IdGenerator, SnapshotId, SymbolId};
 pub use output::{ClassEntry, FuncEntry, InspectOutput, ObjectEntry};
 
-use crate::language::LangId;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+#[serde(rename_all = "snake_case")]
+#[repr(usize)]
+pub enum LangId {
+    Python,
+    #[serde(rename = "javascript")]
+    JavaScript,
+    #[serde(rename = "typescript")]
+    TypeScript,
+    Tsx,
+    C,
+    Cpp,
+    Rust,
+    Go,
+    Ruby,
+}
+
+impl LangId {
+    pub const COUNT: usize = 9;
+
+    pub fn all() -> [LangId; Self::COUNT] {
+        [
+            LangId::Python,
+            LangId::JavaScript,
+            LangId::TypeScript,
+            LangId::Tsx,
+            LangId::C,
+            LangId::Cpp,
+            LangId::Rust,
+            LangId::Go,
+            LangId::Ruby,
+        ]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LangId::Python => "python",
+            LangId::JavaScript => "javascript",
+            LangId::TypeScript => "typescript",
+            LangId::Tsx => "tsx",
+            LangId::C => "c",
+            LangId::Cpp => "cpp",
+            LangId::Rust => "rust",
+            LangId::Go => "go",
+            LangId::Ruby => "ruby",
+        }
+    }
+}
+
+impl AsRef<str> for LangId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for LangId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for LangId {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "python" => Ok(LangId::Python),
+            "javascript" => Ok(LangId::JavaScript),
+            "typescript" => Ok(LangId::TypeScript),
+            "tsx" => Ok(LangId::Tsx),
+            "c" => Ok(LangId::C),
+            "cpp" => Ok(LangId::Cpp),
+            "rust" => Ok(LangId::Rust),
+            "go" => Ok(LangId::Go),
+            "ruby" => Ok(LangId::Ruby),
+            _ => Err(format!("unknown language: {s}")),
+        }
+    }
+}
+
+/// Severity of a diagnostic.
+///
+/// Variant names (`Warning`, `Error`) match the serialized shard schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub path: PathBuf,
+    pub severity: Severity,
+    pub message: String,
+    pub source_range: Option<SourceRange>,
+}
+
+impl Diagnostic {
+    /// Total ordering key: path, message, then the source position.
+    pub fn sort_key(&self) -> (&std::path::Path, &str, usize) {
+        (
+            self.path.as_path(),
+            self.message.as_str(),
+            self.source_range
+                .as_ref()
+                .map_or(usize::MAX, |range| range.byte_start),
+        )
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnresolvedImport {
@@ -38,7 +151,7 @@ pub struct FileExtraction {
     pub symbols: Vec<Symbol>,
     pub imports: Vec<UnresolvedImport>,
     pub references: Vec<UnresolvedReference>,
-    pub diagnostics: Vec<crate::error::Diagnostic>,
+    pub diagnostics: Vec<Diagnostic>,
     /// Total number of tree-sitter AST nodes in the parse tree.
     pub ast_node_count: usize,
     /// Analyzed source text, retained only when the caller asked for it and the
@@ -75,9 +188,9 @@ impl FileExtraction {
     /// Failed extraction with a single error diagnostic.
     pub fn failed(path: PathBuf, lang: LangId, message: String) -> Self {
         let mut out = Self::empty(path.clone(), lang);
-        out.diagnostics.push(crate::error::Diagnostic {
+        out.diagnostics.push(Diagnostic {
             path,
-            severity: crate::error::Severity::Error,
+            severity: Severity::Error,
             message,
             source_range: None,
         });
@@ -335,5 +448,56 @@ mod tests {
         assert_eq!(val["name"], "roundtrip_fn");
         assert_eq!(val["kind"], "method");
         assert_eq!(val["is_async"], false);
+    }
+
+    #[test]
+    fn lang_id_vocabulary_and_round_trip() {
+        let expected = [
+            "python",
+            "javascript",
+            "typescript",
+            "tsx",
+            "c",
+            "cpp",
+            "rust",
+            "go",
+            "ruby",
+        ];
+        let all = LangId::all();
+        assert_eq!(all.len(), LangId::COUNT);
+        let actual: Vec<&str> = all.iter().map(|l| l.as_ref()).collect();
+        assert_eq!(actual, expected);
+        for id in all {
+            assert_eq!(LangId::from_str(id.as_ref()), Ok(id));
+            assert_eq!(format!("{id}"), id.as_str());
+        }
+        assert_eq!(
+            serde_json::to_string(&LangId::JavaScript).unwrap(),
+            "\"javascript\""
+        );
+        assert_eq!(
+            serde_json::to_string(&LangId::TypeScript).unwrap(),
+            "\"typescript\""
+        );
+    }
+
+    #[test]
+    fn diagnostic_and_severity_contracts() {
+        let d = Diagnostic {
+            path: PathBuf::from("test.rs"),
+            severity: Severity::Error,
+            message: "undefined variable".into(),
+            source_range: Some(sample_source_range()),
+        };
+        assert_eq!(d.path, PathBuf::from("test.rs"));
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(
+            serde_json::to_string(&Severity::Warning).unwrap(),
+            "\"Warning\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Severity::Error).unwrap(),
+            "\"Error\""
+        );
     }
 }

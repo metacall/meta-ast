@@ -243,14 +243,6 @@ fn debounced_watcher_smoke() {
 
     let config = meta_ast::watch::WatchConfig {
         debounce: std::time::Duration::from_millis(300),
-        emit: meta_ast::output::emitter::EmitConfig {
-            output: None,
-            format: meta_ast::output::OutputFormat::Json,
-            html: false,
-            open_browser: false,
-        },
-        fail_on: meta_ast::interface::report::FailOn::Error,
-        diagnostics: meta_ast::interface::report::DiagnosticFormat::Text,
         languages: None,
     };
 
@@ -264,7 +256,7 @@ fn debounced_watcher_smoke() {
             watch_root,
             config,
             &watch_stop,
-            move |analysis, _| {
+            move |analysis, _, _| {
                 let _ = tx.send(analysis.graph.node_count());
                 Ok(())
             },
@@ -290,18 +282,10 @@ fn debounced_watcher_smoke() {
     handle.join().unwrap();
 }
 
-/// Watch configuration for the policy tests: one broken file, no output.
-fn policy_config(fail_on: meta_ast::interface::report::FailOn) -> meta_ast::watch::WatchConfig {
+/// Watch configuration for the policy tests: fast debounce, no language filter.
+fn policy_config() -> meta_ast::watch::WatchConfig {
     meta_ast::watch::WatchConfig {
         debounce: std::time::Duration::from_millis(50),
-        emit: meta_ast::output::emitter::EmitConfig {
-            output: None,
-            format: meta_ast::output::OutputFormat::Json,
-            html: false,
-            open_browser: false,
-        },
-        fail_on,
-        diagnostics: meta_ast::interface::report::DiagnosticFormat::Text,
         languages: None,
     }
 }
@@ -311,7 +295,7 @@ fn policy_config(fail_on: meta_ast::interface::report::FailOn) -> meta_ast::watc
 fn run_policy_watch(
     root: &Path,
     fail_on: meta_ast::interface::report::FailOn,
-) -> anyhow::Result<()> {
+) -> Result<(), meta_ast::Error> {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -324,11 +308,15 @@ fn run_policy_watch(
     let handle = std::thread::spawn(move || {
         let result = meta_ast::watch::watcher::run_watch_until(
             root_clone,
-            policy_config(fail_on),
+            policy_config(),
             &stop_clone,
-            move |_analysis, _change_set| {
+            move |_analysis, _change_set, diagnostics| {
                 let _ = seen_tx.send(());
-                Ok(())
+                meta_ast::interface::report::report_diagnostics_with(
+                    diagnostics,
+                    fail_on,
+                    meta_ast::interface::report::DiagnosticFormat::Text,
+                )
             },
         );
         let _ = done_tx.send(());
@@ -388,14 +376,6 @@ fn the_stop_flag_ends_the_loop_during_a_change_burst() {
 
     let config = meta_ast::watch::WatchConfig {
         debounce: std::time::Duration::from_millis(50),
-        emit: meta_ast::output::emitter::EmitConfig {
-            output: None,
-            format: meta_ast::output::OutputFormat::Json,
-            html: false,
-            open_browser: false,
-        },
-        fail_on: meta_ast::interface::report::FailOn::Error,
-        diagnostics: meta_ast::interface::report::DiagnosticFormat::Text,
         languages: None,
     };
 
@@ -410,7 +390,7 @@ fn the_stop_flag_ends_the_loop_during_a_change_burst() {
             root_clone,
             config,
             &stop_clone,
-            move |analysis, _change_set| {
+            move |analysis, _change_set, _| {
                 let _ = tx.send(analysis.graph.file_count());
                 Ok(())
             },

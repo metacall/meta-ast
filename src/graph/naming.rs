@@ -6,7 +6,7 @@
 //! concern and keep their own module.
 
 use crate::graph::node::NodeData;
-use crate::language::LangId;
+use crate::model::LangId;
 
 /// Kind name of a node: `file`, `symbol`, or `external`.
 pub fn node_kind_name(node: &NodeData) -> &'static str {

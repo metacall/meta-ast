@@ -18,10 +18,10 @@ pub(crate) mod rust;
 pub(crate) mod tsx;
 pub(crate) mod typescript;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tree_sitter::Query;
 
-use crate::model::Visibility;
+use crate::model::{LangId, Visibility};
 
 /// Configuration for extracting doc comments from source code.
 ///
@@ -59,66 +59,6 @@ pub const C_LIKE_DOC_COMMENT: DocCommentConfig = DocCommentConfig {
     block_close: "*/",
     strip_continuation_marker: true,
 };
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::AsRefStr,
-    strum::EnumString,
-)]
-#[non_exhaustive]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-#[repr(usize)]
-pub enum LangId {
-    Python,
-    #[strum(serialize = "javascript")]
-    #[serde(rename = "javascript")]
-    JavaScript,
-    #[strum(serialize = "typescript")]
-    #[serde(rename = "typescript")]
-    TypeScript,
-    Tsx,
-    C,
-    Cpp,
-    Rust,
-    Go,
-    Ruby,
-}
-
-impl LangId {
-    pub const COUNT: usize = 9;
-
-    pub fn all() -> [LangId; Self::COUNT] {
-        [
-            LangId::Python,
-            LangId::JavaScript,
-            LangId::TypeScript,
-            LangId::Tsx,
-            LangId::C,
-            LangId::Cpp,
-            LangId::Rust,
-            LangId::Go,
-            LangId::Ruby,
-        ]
-    }
-
-    pub fn spec(self) -> &'static LanguageSpec {
-        spec_for(self)
-    }
-
-    #[cfg(feature = "metacall-deploy")]
-    pub fn metacall_tag(self) -> &'static str {
-        crate::deploy::tags::metacall_tag(self)
-    }
-}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RawSymbol<'a> {
@@ -216,7 +156,7 @@ pub fn extract_symbols_for_checked<'a>(
     tree: &'a tree_sitter::Tree,
     source: &'a [u8],
     file_path: &std::path::Path,
-) -> Result<(Vec<RawSymbol<'a>>, Vec<crate::error::Diagnostic>), crate::error::Error> {
+) -> Result<(Vec<RawSymbol<'a>>, Vec<crate::model::Diagnostic>), crate::error::Error> {
     common::extract_with_spec(tree, source, spec_for(id), file_path)
 }
 
@@ -229,7 +169,7 @@ pub fn extract_imports_and_references_for<'a>(
 ) -> (
     Vec<crate::model::UnresolvedImport>,
     Vec<crate::model::UnresolvedReference>,
-    Vec<crate::error::Diagnostic>,
+    Vec<crate::model::Diagnostic>,
 ) {
     match extract_imports_and_references_for_checked(id, tree, source, file_path) {
         Ok(extracted) => extracted,
@@ -251,72 +191,7 @@ pub fn extract_imports_and_references_for_checked<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr;
-
     use super::*;
-
-    #[test]
-    fn lang_id_all_variants_exist() {
-        let variants = LangId::all();
-        for i in 0..variants.len() {
-            for j in (i + 1)..variants.len() {
-                assert_ne!(variants[i], variants[j]);
-            }
-        }
-    }
-
-    #[test]
-    fn lang_id_display() {
-        assert_eq!(format!("{}", LangId::Python), "python");
-        assert_eq!(format!("{}", LangId::Ruby), "ruby");
-        assert_eq!(format!("{}", LangId::JavaScript), "javascript");
-        assert_eq!(format!("{}", LangId::TypeScript), "typescript");
-    }
-
-    #[test]
-    fn lang_id_vocabulary_is_canonical() {
-        let expected = [
-            "python",
-            "javascript",
-            "typescript",
-            "tsx",
-            "c",
-            "cpp",
-            "rust",
-            "go",
-            "ruby",
-        ];
-        let all = LangId::all();
-        let actual: Vec<&str> = all.iter().map(|l| l.as_ref()).collect();
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn lang_id_from_str_round_trip() {
-        for id in LangId::all() {
-            let name: &str = id.as_ref();
-            let parsed = LangId::from_str(name)
-                .unwrap_or_else(|e| panic!("from_str failed for documented name {name:?}: {e}"));
-            assert_eq!(parsed, id);
-        }
-        assert_eq!(LangId::from_str("typescript"), Ok(LangId::TypeScript));
-        assert_eq!(LangId::from_str("javascript"), Ok(LangId::JavaScript));
-    }
-
-    #[test]
-    fn lang_id_serde_snake_case() {
-        let json = serde_json::to_string(&LangId::Python).unwrap();
-        assert_eq!(json, "\"python\"");
-
-        let json = serde_json::to_string(&LangId::Ruby).unwrap();
-        assert_eq!(json, "\"ruby\"");
-
-        let json = serde_json::to_string(&LangId::JavaScript).unwrap();
-        assert_eq!(json, "\"javascript\"");
-
-        let json = serde_json::to_string(&LangId::TypeScript).unwrap();
-        assert_eq!(json, "\"typescript\"");
-    }
 
     #[test]
     fn grammar_for_all_variants() {
@@ -395,20 +270,6 @@ mod tests {
             let spec = spec_for(id);
             let _query = (spec.query_fn)();
         }
-    }
-
-    #[test]
-    #[cfg(feature = "metacall-deploy")]
-    fn test_lang_id_metacall_tag() {
-        assert_eq!(LangId::Python.metacall_tag(), "py");
-        assert_eq!(LangId::JavaScript.metacall_tag(), "node");
-        assert_eq!(LangId::TypeScript.metacall_tag(), "ts");
-        assert_eq!(LangId::Tsx.metacall_tag(), "ts");
-        assert_eq!(LangId::C.metacall_tag(), "c");
-        assert_eq!(LangId::Cpp.metacall_tag(), "c");
-        assert_eq!(LangId::Rust.metacall_tag(), "rs");
-        assert_eq!(LangId::Go.metacall_tag(), "go");
-        assert_eq!(LangId::Ruby.metacall_tag(), "rb");
     }
 
     /// The pack declarations keep this surface when a macro owns them:

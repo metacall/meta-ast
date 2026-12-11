@@ -332,7 +332,7 @@ pub fn serialize_graph(
     scc_analysis: &SccAnalysis,
     snapshot_id: u64,
     format: &crate::output::OutputFormat,
-) -> anyhow::Result<String> {
+) -> Result<String, crate::Error> {
     let output = GraphOutput::from_graph(graph, Some(scc_analysis), snapshot_id);
     format.serialize(&output)
 }
@@ -366,7 +366,7 @@ mod tests {
     use crate::graph::GraphBuilder;
     use crate::graph::edge::EdgeKind;
     use crate::graph::node::{FileNode, SymbolNode};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{LineColumn, SnapshotId, SourceRange};
     use crate::output::OutputFormat;
     use std::path::PathBuf;

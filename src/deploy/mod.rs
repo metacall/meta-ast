@@ -1,6 +1,6 @@
 use crate::deploy::scanner::{CallSite, CallSiteVariant};
-use crate::error::{Diagnostic, Severity};
 use crate::graph::edge::EdgeKind;
+use crate::model::{Diagnostic, Severity};
 use crate::output::OutputFormat;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -253,7 +253,7 @@ fn write_documents(
     cuts: &[cut::CutEdge],
     pod_manifest: &manifest::PodManifest,
     mesh: &mesh::MeshAnnotation,
-) -> anyhow::Result<()> {
+) -> Result<(), crate::Error> {
     let extension = config.format.extension();
     let manifest_name = format!("metacall.pods.{extension}");
     let mesh_name = format!("metacall.mesh.{extension}");
@@ -300,7 +300,7 @@ fn check_documents(
     manifest_text: &str,
     mesh_name: &str,
     mesh_text: &str,
-) -> anyhow::Result<()> {
+) -> Result<(), crate::Error> {
     let mut issues = check::check_cut_fairness(pod_manifest, cuts);
     for (name, text) in [(manifest_name, manifest_text), (mesh_name, mesh_text)] {
         match std::fs::read_to_string(config.out.join(name)) {
@@ -317,10 +317,10 @@ fn check_documents(
         for diagnostic in &issues {
             println!("  - {diagnostic}");
         }
-        anyhow::bail!(
+        return Err(crate::Error::Deploy(format!(
             "MetaCall deployment check failed with {} issues",
             issues.len()
-        );
+        )));
     }
     Ok(())
 }
@@ -330,13 +330,15 @@ fn check_documents(
 ///
 /// Returns every diagnostic collected on the way, in canonical order. The
 /// caller decides the diagnostic policy and the exit status.
-pub fn run_deploy(config: DeployConfig) -> anyhow::Result<Vec<Diagnostic>> {
+pub fn run_deploy(config: DeployConfig) -> Result<Vec<Diagnostic>, crate::Error> {
     tracing::info!("Starting MetaCall deployment manifest generation");
     tracing::info!("Root path: {}", config.root.display());
     tracing::info!("Output path: {}", config.out.display());
     tracing::info!("Check mode: {}", config.check);
     if config.max_pod_size == 0 {
-        anyhow::bail!("max_pod_size must be at least 1");
+        return Err(crate::Error::Config(
+            "max_pod_size must be at least 1".to_string(),
+        ));
     }
 
     let snapshot_id = crate::model::SnapshotId::from(std::num::NonZeroU32::MIN);
@@ -447,7 +449,7 @@ fn add_metacall_edge(
     base: &std::path::Path,
     from_idx: petgraph::graph::NodeIndex,
     variant: CallSiteVariant,
-    target_lang: crate::language::LangId,
+    target_lang: crate::model::LangId,
     script: &str,
     confidence: f32,
     index: &index::DeployIndex,
@@ -491,7 +493,7 @@ mod tests {
     use super::*;
     use crate::deploy::pod::{Pod, PodPartition};
     use crate::graph::node::{FileNode, NodeData};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{FileId, SnapshotId};
 
     #[test]

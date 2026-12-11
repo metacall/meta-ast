@@ -271,7 +271,7 @@ mod tests {
     use crate::deploy::pod::{InterPodEdge, Pod, PodPartition};
     use crate::graph::EdgeKind;
     use crate::graph::node::{FileNode, NodeData};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::ids::{FileId, SnapshotId};
     use std::collections::HashMap;
     use std::path::PathBuf;

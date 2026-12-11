@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use petgraph::unionfind::UnionFind;
 
 use crate::graph::{CodeGraph, EdgeKind, NodeData};
-use crate::language::LangId;
 use crate::model::FileId;
+use crate::model::LangId;
 
 /// A pod - a set of same-language files that are connected by
 /// dependency edges (Import + Reference) within the same language.

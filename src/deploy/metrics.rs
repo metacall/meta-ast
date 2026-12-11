@@ -98,7 +98,7 @@ mod tests {
     use super::*;
     use crate::deploy::pod::{Pod, PodPartition};
     use crate::graph::node::{FileNode, NodeData};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::ids::{FileId, SnapshotId};
     use std::collections::HashMap;
 

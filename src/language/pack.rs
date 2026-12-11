@@ -98,7 +98,8 @@ macro_rules! define_language_pack {
 
         #[cfg(test)]
         mod tests {
-            use $crate::language::{LangId, extract_symbols_for, grammar_for};
+            use $crate::language::{extract_symbols_for, grammar_for};
+            use $crate::model::LangId;
 
             fn parse(source: &[u8]) -> ::tree_sitter::Tree {
                 let mut parser = ::tree_sitter::Parser::new();

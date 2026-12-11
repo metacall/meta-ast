@@ -10,8 +10,7 @@ use std::time::Duration;
 use notify_debouncer_mini::DebouncedEventBatch;
 
 use crate::input;
-use crate::interface::report::report_diagnostics_with;
-use crate::language::LangId;
+use crate::model::{Diagnostic, LangId};
 use crate::pipeline::GraphAnalysis;
 use crate::reanalyze::{ChangeSet, WatchState, incremental_reanalyze};
 use crate::watch::config::WatchConfig;
@@ -22,8 +21,7 @@ const IDLE_POLL: Duration = Duration::from_millis(100);
 /// Start a debounced file-system watcher on `root` and re-analyse on changes.
 ///
 /// The `on_change` closure is called after initial analysis and after
-/// every subsequent incremental re-analysis. Typical usage: emit serialized
-/// graph output on each change.
+/// every subsequent incremental re-analysis.
 ///
 /// This function blocks until the watcher channel disconnects, or until a
 /// failed tick is the only outcome left. Interrupts terminate the process.
@@ -31,22 +29,22 @@ const IDLE_POLL: Duration = Duration::from_millis(100);
 pub fn run_watch(
     root: PathBuf,
     config: WatchConfig,
-    on_change: impl FnMut(&GraphAnalysis, &ChangeSet) -> Result<(), anyhow::Error>,
-) -> anyhow::Result<()> {
+    on_change: impl FnMut(&GraphAnalysis, &ChangeSet, &[Diagnostic]) -> Result<(), crate::Error>,
+) -> Result<(), crate::Error> {
     let stop = AtomicBool::new(false);
     run_watch_until(root, config, &stop, on_change)
 }
 
 /// Like [`run_watch`], but the loop also stops when `stop` is set.
 ///
-/// A tick that fails to emit or to re-analyse is counted and reported once the
-/// loop ends, so a long watch run cannot hide a broken output path.
+/// A tick that fails its callback or re-analysis is counted and reported once
+/// the loop ends, so a long watch run cannot hide a broken output path or policy failure.
 pub fn run_watch_until(
     root: PathBuf,
     config: WatchConfig,
     stop: &AtomicBool,
-    mut on_change: impl FnMut(&GraphAnalysis, &ChangeSet) -> Result<(), anyhow::Error>,
-) -> anyhow::Result<()> {
+    mut on_change: impl FnMut(&GraphAnalysis, &ChangeSet, &[Diagnostic]) -> Result<(), crate::Error>,
+) -> Result<(), crate::Error> {
     use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
 
     let mut state = WatchState::new();
@@ -59,23 +57,21 @@ pub fn run_watch_until(
     tracing::info!(root = %root.display(), "Running initial analysis");
     let (analysis, change_set, diagnostics) = incremental_reanalyze(&root, languages, &mut state)?;
 
-    // The policy is reported per tick and ends the run only once the loop stops:
-    // a long watch run must not abort on a diagnostic it already reported.
-    if report_diagnostics_with(&diagnostics, config.fail_on, config.diagnostics).is_err() {
+    if let Err(e) = on_change(&analysis, &change_set, &diagnostics) {
         failures += 1;
+        if !matches!(e, crate::Error::Diagnostics { .. }) {
+            tracing::error!("Emit error: {e}");
+        }
     }
-
-    on_change(&analysis, &change_set)?;
 
     // Shared tick; a rescan can arrive without any paths.
     let mut tick = || match incremental_reanalyze(&root, languages, &mut state) {
         Ok((analysis, change_set, diagnostics)) => {
-            if report_diagnostics_with(&diagnostics, config.fail_on, config.diagnostics).is_err() {
+            if let Err(e) = on_change(&analysis, &change_set, &diagnostics) {
                 failures += 1;
-            }
-            if let Err(e) = on_change(&analysis, &change_set) {
-                failures += 1;
-                tracing::error!("Emit error: {e}");
+                if !matches!(e, crate::Error::Diagnostics { .. }) {
+                    tracing::error!("Emit error: {e}");
+                }
             }
         }
         Err(e) => {
@@ -132,7 +128,9 @@ pub fn run_watch_until(
 
     failures += watch_failures;
     if failures > 0 {
-        anyhow::bail!("watch stopped after {failures} failed tick(s)");
+        return Err(crate::Error::Watch(format!(
+            "watch stopped after {failures} failed tick(s)"
+        )));
     }
 
     Ok(())

@@ -23,7 +23,7 @@ pub fn to_graph_html(
     graph: &CodeGraph,
     scc_analysis: &SccAnalysis,
     snapshot_id: u64,
-) -> anyhow::Result<String> {
+) -> Result<String, crate::Error> {
     let graph_output = GraphOutput::from_graph(graph, Some(scc_analysis), snapshot_id);
     let json_data = escape_script_payload(&serde_json::to_string(&graph_output)?);
 

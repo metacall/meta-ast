@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::deploy::scanner::{CallSite, CallSiteVariant};
-use crate::error::{Diagnostic, Severity};
 use crate::graph::edge::{
     CONFIDENCE_CLIENT_MULTI_GLOBAL, CONFIDENCE_CLIENT_MULTI_LOAD, CONFIDENCE_CLIENT_UNIQUE_GLOBAL,
     CONFIDENCE_CLIENT_UNIQUE_LOAD,
 };
 use crate::graph::{CodeGraph, NodeData};
-use crate::language::LangId;
+use crate::model::LangId;
+use crate::model::{Diagnostic, Severity};
 use crate::model::{FileExtraction, FileId, SymbolId};
 use petgraph::graph::NodeIndex;
 
@@ -290,7 +290,7 @@ fn unresolved_diagnostic(site: &CallSite, fn_name: &str) -> Diagnostic {
 mod tests {
     use super::*;
     use crate::graph::node::{FileNode, SymbolNode};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{LineColumn, SnapshotId, SourceRange, Symbol, SymbolKind, Visibility};
     use std::path::PathBuf;
     use std::sync::Arc;

@@ -46,7 +46,7 @@ pub use scc::{DeployabilityHint, Scc, SccAnalysis};
 
 use edge::clamp_finite;
 
-use crate::language::LangId;
+use crate::model::LangId;
 use crate::model::{FileId, SnapshotId, SymbolId};
 use petgraph::graph::{DiGraph, EdgeIndex, NodeIndex};
 
@@ -327,7 +327,7 @@ impl CodeGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{LineColumn, SourceRange, Symbol, SymbolKind, Visibility, ids::SnapshotId};
     use std::path::PathBuf;
 

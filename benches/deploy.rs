@@ -8,7 +8,8 @@ use std::path::Path;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use meta_ast::deploy::scanner::scan_file;
-use meta_ast::language::{LangId, grammar_for};
+use meta_ast::language::grammar_for;
+use meta_ast::model::LangId;
 
 fn parse(id: LangId, source: &[u8]) -> tree_sitter::Tree {
     let mut parser = tree_sitter::Parser::new();

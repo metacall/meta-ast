@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use crate::graph::node::{DependencySource, ExternalClassification, ExternalNode};
-use crate::language::LangId;
+use crate::model::LangId;
 
 /// Read a lockfile with a size cap.
 ///

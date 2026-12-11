@@ -96,17 +96,6 @@ fn the_dashboard_embeds_the_vendored_bundle() {
     );
 }
 
-/// The watch module is compiled in only with the `watch` feature.
-#[cfg(feature = "watch")]
-#[test]
-fn the_watch_configuration_does_not_open_a_browser() {
-    let config = meta_ast::watch::WatchConfig::new();
-    assert!(
-        !config.emit.open_browser,
-        "opening a browser needs an explicit opt-in"
-    );
-}
-
 #[test]
 fn the_emitter_does_not_invent_an_output_path() {
     let analysis = empty_analysis();

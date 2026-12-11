@@ -1,7 +1,7 @@
-use crate::language::LangId;
 use crate::language::import_resolver::simplified_path;
 use crate::language::pack::define_language_pack;
 use crate::language::{DefaultVisibility, DocCommentConfig};
+use crate::model::LangId;
 use std::path::{Path, PathBuf};
 
 /// Resolve a module path against a base directory.

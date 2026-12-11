@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use crate::language::{LangId, spec_for};
+use crate::language::spec_for;
+use crate::model::LangId;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -57,7 +58,7 @@ pub fn portable_path(path: &Path) -> String {
 /// partial scan never looks complete.
 pub type DiscoveryOutput = (
     Vec<(std::path::PathBuf, LangId)>,
-    Vec<crate::error::Diagnostic>,
+    Vec<crate::model::Diagnostic>,
 );
 
 pub fn discover_files(
@@ -110,9 +111,9 @@ pub fn discover_files_with_diagnostics(
                     ignore::Error::WithPath { path, .. } => simplified_path(path),
                     _ => root.clone(),
                 };
-                diagnostics.push(crate::error::Diagnostic {
+                diagnostics.push(crate::model::Diagnostic {
                     path,
-                    severity: crate::error::Severity::Warning,
+                    severity: crate::model::Severity::Warning,
                     message: format!("skipped during discovery: {error}"),
                     source_range: None,
                 });
@@ -144,7 +145,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::language::LangId;
+    use crate::model::LangId;
 
     #[test]
     fn detect_python_extensions() {
@@ -398,7 +399,7 @@ mod tests {
             1,
             "one skip, one warning: {diagnostics:?}"
         );
-        assert_eq!(diagnostics[0].severity, crate::error::Severity::Warning);
+        assert_eq!(diagnostics[0].severity, crate::model::Severity::Warning);
 
         let _ = std::fs::remove_dir_all(&root);
     }

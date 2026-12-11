@@ -123,7 +123,7 @@ mod tests {
         let path = PathBuf::from("foo.py");
         let bytes = b"def foo(): pass\n";
         let fp = fingerprint(bytes);
-        let mut base = FileExtraction::empty(path.clone(), crate::language::LangId::Python);
+        let mut base = FileExtraction::empty(path.clone(), crate::model::LangId::Python);
         base.ast_node_count = 5;
         let extraction = Arc::new(base);
 
@@ -144,12 +144,12 @@ mod tests {
         let mut cache = ExtractionCache::new();
         assert_eq!(cache.max_symbol_id(), 0);
         let path = PathBuf::from("a.py");
-        let mut file = FileExtraction::empty(path.clone(), crate::language::LangId::Python);
+        let mut file = FileExtraction::empty(path.clone(), crate::model::LangId::Python);
         file.symbols.push(crate::model::Symbol {
             id: crate::model::SymbolId::new(7).unwrap(),
             name: "seven".to_string(),
             kind: crate::model::SymbolKind::Function,
-            language: crate::language::LangId::Python,
+            language: crate::model::LangId::Python,
             file_path: path.clone(),
             source_range: crate::model::SourceRange {
                 byte_start: 0,

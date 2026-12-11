@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use crate::error::{Diagnostic, Severity};
 use crate::graph::edge::{
     CONFIDENCE_CROSS_LANGUAGE, CONFIDENCE_OWN_OR_DIRECT, CONFIDENCE_TRANSITIVE, finite_max,
 };
-use crate::language::LangId;
+use crate::model::LangId;
+use crate::model::{Diagnostic, Severity};
 use crate::model::{FileExtraction, FileId, SourceRange, SymbolId, Visibility};
 
 pub type ScopeMap = HashMap<String, Vec<(SymbolId, f32)>>;
@@ -225,7 +225,7 @@ impl FlattenedScopeCache {
                 let default_vis = ctx
                     .file_languages
                     .get(&current)
-                    .map(|lang| lang.spec().default_visibility)
+                    .map(|&lang| crate::language::spec_for(lang).default_visibility)
                     .unwrap_or(crate::language::DefaultVisibility::PublicByDefault);
                 let path: &Path = ctx
                     .file_paths

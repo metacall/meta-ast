@@ -1,4 +1,4 @@
-use meta_ast::language::LangId;
+use meta_ast::model::LangId;
 use meta_ast::model::{LineColumn, SourceRange, Symbol, SymbolId, SymbolKind, Visibility};
 use meta_ast::output::OutputFormat;
 use std::path::PathBuf;
