@@ -24,9 +24,9 @@ back to requirements and forward to tests.
 ## Specs
 
 - `specs/requirements.md` - normative requirements and acceptance criteria.
-- `specs/graph-model.md` - symbol graph and datagraph contracts, including
+- `specs/graph-model.md` - dependency graph contracts, including
   `language_id`, project-root-relative `path`, `snapshot_id`, `file_id`,
-  `visibility`, and `DataNode` semantics.
+  and `visibility` semantics.
 - `specs/symbol-extraction.md` - language-pack extraction contracts.
 - `specs/traceability.md` - mapping from deliverables to implementation/docs/tests.
 
@@ -58,8 +58,7 @@ back to requirements and forward to tests.
   analysis, cross-platform CI.
 - **`metacall-deploy` feature:** Cross-Language Call Site detection, Deploy Manifest
   generation, Root Manifest assembly, Mesh Annotation from SCC.
-- **Stretch:** intra-procedural dataflow beyond simple def-use, live Dgraph sink,
-  advanced cross-language type matching, expanded language support.
+- **Stretch:** advanced cross-language type matching, expanded language support.
 
 ## Update policy
 

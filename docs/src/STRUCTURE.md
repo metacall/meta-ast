@@ -28,13 +28,13 @@ src/
 │   ├── scanner.rs              tree-sitter call-site detection, CallSite, CallSiteVariant, confidence
 │   └── tags.rs                 LangId <-> MetaCall runtime tag mapping
 ├── extractor/
-│   └── mod.rs                  Pipeline orchestration: parallel parse + extract per file (symbols, imports, references, call sites, dataflow)
+│   └── mod.rs                  Pipeline orchestration: parallel parse + extract per file (symbols, imports, references, call sites)
 ├── graph/
-│   ├── builder.rs              GraphBuilder: named stages for files, symbols, dataflow, imports, references and client calls; AnalysisParts (graph, scc, scope, references, client-call records)
-│   ├── edge.rs                 EdgeKind enum (Ownership / Import / Reference / Flow) with confidence + flow_kind, one merge rule, confidence_tier
-│   ├── mod.rs                  CodeGraph (DiGraph), add_edge_normalized_with_flow, re-exports
+│   ├── builder.rs              GraphBuilder: named stages for files, symbols, imports, references and client calls; AnalysisParts (graph, scc, scope, references, client-call records)
+│   ├── edge.rs                 EdgeKind enum (Ownership / Import / Reference) with confidence, one merge rule, confidence_tier
+│   ├── mod.rs                  CodeGraph (DiGraph), add_edge_normalized, re-exports
 │   ├── naming.rs               Node display name and kind name; one authority for the graph output
-│   ├── node.rs                 NodeData enum (File / Symbol / External / Data)
+│   ├── node.rs                 NodeData enum (File / Symbol / External)
 │   ├── resolver.rs             FlattenedScopeCache, ResolutionContext, resolve_references_detailed, ResolvedReference, resolve_all_references
 │   └── scc.rs                  Tarjan SCC + DeployabilityHint in a single edge walk
 ├── input/
@@ -49,7 +49,6 @@ src/
 │   ├── c.rs                    C queries + extraction
 │   ├── common.rs               extract_with_spec, extract_imports_and_references_with_spec, associate_docstrings
 │   ├── cpp.rs                  C++ queries + extraction
-│   ├── dataflow.rs             extract_dataflow() dispatcher (feature: dataflow; Rust impl in rust.rs)
 │   ├── go.rs                   Go queries + extraction
 │   ├── import_resolver.rs      ImportResolver trait, stateful resolvers (Python, Go, JS, TS)
 │   ├── javascript.rs           JavaScript queries + extraction
@@ -61,8 +60,8 @@ src/
 │   ├── tsx.rs                  TSX queries + extraction (separate grammar from TS)
 │   └── typescript.rs           TypeScript queries + extraction
 ├── model/
-│   ├── ids.rs                  FileId, SymbolId, SnapshotId, DataNodeId (newtyped NonZeroU32; generator starts at 1)
-│   ├── mod.rs                  Symbol, SymbolKind, SourceRange, UnresolvedImport, UnresolvedReference, FileExtraction, DataNode, DataScope, FlowEdge, FlowKind (feature: dataflow)
+│   ├── ids.rs                  FileId, SymbolId, SnapshotId (newtyped NonZeroU32; generator starts at 1)
+│   ├── mod.rs                  Symbol, SymbolKind, SourceRange, UnresolvedImport, UnresolvedReference, FileExtraction
 │   └── output.rs               InspectOutput, FuncEntry, ClassEntry, ObjectEntry
 ├── output/
 │   ├── dashboard.rs            Interactive HTML dashboard with the vendored Cytoscape bundle (--html, --open)
@@ -81,8 +80,6 @@ src/
 │       └── name.rs                 Portable shard naming: the name plan, the collision key and parent hierarchy resolution
 ├── parser/
 │   └── mod.rs                  Tree-sitter parser lifecycle, parse function
-├── sink/
-│   └── mod.rs                  GraphSink trait + JsonSink
 └── watch/
     ├── config.rs               WatchConfig: debounce, emit configuration and the diagnostic policy
     ├── mod.rs                  IncrementalCache, WatchState, re-analysis entry point, run_watch
@@ -101,7 +98,6 @@ CLI (interface/)
     → Input (input/)         → depends on language (detection)
   → Output (output/)         → depends on model + graph
   → Deploy (deploy/)         → depends on pipeline + graph + input [feature: metacall-deploy]
-  → Sink (sink/)             → depends on output/graph [feature: dataflow]
   → Error (error.rs)         ← cross-cutting
 ```
 
@@ -119,14 +115,12 @@ session-deterministic allocation. Type-safe against mixing.
 
 The generator starts at 1: 0 is the permanently invalid niche value, so
 `Option<Id>` niche-optimizes to 4 bytes (the size of `Id` itself) instead of
-the 8 bytes an `Option<u32>` would cost. This benefits structures that store an
-optional id, e.g. `DataNode.symbol_id: Option<SymbolId>`.
+the 8 bytes an `Option<u32>` would cost.
 
 ```rust
 define_id_type!(FileId);
 define_id_type!(SymbolId);
 define_id_type!(SnapshotId);
-define_id_type!(DataNodeId);
 ```
 
 Construction is fallible: `Id::new(u32) -> Option<Self>` returns `None` for 0
@@ -474,7 +468,7 @@ Tree-sitter queries are hardcoded constants in each language pack. If a query fa
 | --------- | ------- |
 | Edition 2024 | MSRV 1.94.0 |
 | `#[non_exhaustive]` | All public enums (`LangId`, `SymbolKind`, `Visibility`, `Severity`) |
-| Newtype pattern | `FileId`, `SymbolId`, `SnapshotId`, `DataNodeId` via `define_id_type!` macro (`NonZeroU32` inner, 1-based generator) |
+| Newtype pattern | `FileId`, `SymbolId`, `SnapshotId` via `define_id_type!` macro (`NonZeroU32` inner, 1-based generator) |
 | `impl From<X> for Error` | Automatic error conversion for `?` propagation |
 | `AtomicU32` | Thread-safe ID generation (counter starts at 1; 0 is the invalid `NonZeroU32` niche) |
 | `NonZeroU32` niche | `Option<Id>` collapses to 4 bytes via the `NonZeroU32` niche optimization |
@@ -532,7 +526,6 @@ Tree-sitter queries are hardcoded constants in each language pack. If a query fa
 | Feature | Purpose |
 |---------|---------|
 | `metacall-deploy` | Generate MetaCall deployment manifests and mesh annotations |
-| `dataflow` | Data/flow node tracking and def-use graph extraction |
 | `watch` | Debounced file-system watch mode with incremental re-analysis |
 
 ---

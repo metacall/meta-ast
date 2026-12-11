@@ -84,16 +84,15 @@ Parallel parse + extract uses rayon per-file; graph assembly is sequential. See 
 
 ## 7. Output formats
 
-The CLI supports JSON and YAML for programmatic consumption, plus an interactive HTML dashboard for visual analysis and datagraph JSON exports.
+The CLI emits JSON or YAML for programmatic consumers, plus a self-contained HTML dashboard for visual inspection.
 
-- **JSON / YAML:** Controlled by the `-f, --format` flag. JSON is the default. YAML requires no extra setup - just pass `--format yaml`.
-- **HTML dashboard:** Separate concern, activated with `--html`. Generates a single `.html` file with an interactive Cytoscape.js graph whose bundle travels inside the document, so it renders without network access. The browser opens only with `--open`; without it the file is written and left alone.
-- **Datagraph JSON:** Activated with `--datagraph` (requires `--features dataflow`). Exports detailed data/flow node definitions and def-use relations.
-- **Language Filter:** Only analyze files detected as this language with `-l, --language <lang>`.
+- **JSON / YAML:** Controlled by the `-f, --format` flag. JSON is the default; `--format yaml` switches to YAML.
+- **HTML dashboard:** Activated with `--html`, producing a single `.html` file with a vendored Cytoscape.js bundle so it renders offline. Passing `--open` also launches the browser.
+- **Language Filter:** Restrict analysis to one language with `-l, --language <lang>`.
 
 The dashboard turns SCC analysis into something you can actually see. Nodes in cyclic clusters (co-deployment required) are colored red. Independent Deployment Units are green. This is the difference between "your code has cycles" and "here is the exact knot you need to untangle before you can split this into independent mesh units."
 
 ## 8. Compatibility and integration
 
-- Optional integration layers (C ABI, `metacall-deploy`, Dgraph) are feature-scoped and do not block standalone operation. The `metacall-deploy` feature is implemented (see [DEPLOY.md](DEPLOY.md)). C ABI is planned but not yet implemented.
+- Optional integration layers (`metacall-deploy`, `watch`) are feature-scoped and leave default builds lean. `metacall-deploy` is implemented (see [DEPLOY.md](DEPLOY.md)). C ABI is planned.
 - Discussion and contributions: [Discord](https://discord.gg/VvSZRsBK)

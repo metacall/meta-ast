@@ -160,16 +160,13 @@ Builds the cross-file dependency graph, resolves imports, and runs Tarjan SCC to
 meta-ast graph <path> [-l language] [-f json|yaml] [-o graph.json]
 meta-ast graph <path> --html                    # interactive Cytoscape.js dashboard (self-contained, <path>.html)
 meta-ast graph <path> --html --open             # write the dashboard and open it in the browser
-meta-ast graph <path> --datagraph               # export detailed datagraph.json (requires --features dataflow)
-meta-ast graph <path> --datagraph --datagraph-output dg.json   # choose the datagraph path
 meta-ast graph <path> --watch                   # watch mode: continuous re-analysis on file changes (requires --features watch)
-
-`--datagraph`, `--datagraph-output`, `--watch`, `--watch-debounce` and the `deploy`
-subcommand are compiled in only when their feature is enabled. A build without the
-feature rejects the flag at argument parsing with exit status 2, so the CLI surface
-depends on the feature set of the installed binary.
 meta-ast graph <path> --watch --watch-debounce 100 --html -o graph.html
 ```
+
+`--watch`, `--watch-debounce`, and the `deploy` subcommand compile only when
+their feature is enabled. a build without the feature rejects the flag at parse
+time with exit status 2, so the CLI surface follows the binary's feature set.
 
 ![graph demo](docs/src/assets/gifs/meta-ast-graph.gif)
 

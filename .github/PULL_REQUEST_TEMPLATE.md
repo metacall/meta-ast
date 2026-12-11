@@ -1,7 +1,7 @@
 <!--
   Title format: Conventional Commits, lowercase type and scope.
   Examples:
-    feat(language): implement Rust intra-procedural dataflow extraction
+    feat(language): extract symbol signatures for Python functions
     fix(graph): deduplicate client-call edges by file-to-symbol triple
     docs: update README installation and usage sections
   Branch: type/description, e.g. feat/fm-export-data-augmentation.
@@ -35,7 +35,6 @@
 - [ ] `output`
 - [ ] `watch` (feature)
 - [ ] `deploy` (feature)
-- [ ] `dataflow` (feature)
 - [ ] `docs` / `tests`
 
 ## Public contract impact
