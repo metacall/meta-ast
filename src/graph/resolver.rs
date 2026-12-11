@@ -4,7 +4,7 @@
 //! once, then resolves references with O(1) lookups instead of
 //! per-reference graph traversals.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
@@ -20,10 +20,7 @@ pub type ScopeMap = HashMap<String, Vec<(SymbolId, f32)>>;
 pub(crate) type SymbolIndexEntry = (SymbolId, String, LangId, Option<Visibility>);
 pub(crate) type SymbolIndex = HashMap<FileId, Vec<SymbolIndexEntry>>;
 
-/// One symbol seen from one file, before shadowing and ranking.
-///
-/// The exposed name lives in the staging map key, and the path borrows from
-/// the context, so a candidate costs no allocation.
+/// Staging entry after minimum rank filtering.
 struct Staged<'a> {
     symbol: SymbolId,
     confidence: f32,
@@ -31,29 +28,12 @@ struct Staged<'a> {
     path: &'a Path,
 }
 
-/// Stage one exposed name for the ranking pass.
-fn push_staged<'a>(
-    staged: &mut HashMap<&'a str, Vec<Staged<'a>>>,
-    name: &'a str,
-    symbol: SymbolId,
-    confidence: f32,
-    rank: u8,
-    path: &'a Path,
-) {
-    staged.entry(name).or_default().push(Staged {
-        symbol,
-        confidence,
-        rank,
-        path,
-    });
-}
-
 /// How one resolved import exposes the target file's names.
 ///
 /// Built from the extracted alias, symbol, and star fields at the single
 /// place imports resolve. Bindings refine direct imports only; deeper
 /// levels stay file-level because re-export analysis is out of scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ImportBinding {
     /// `from x import *`: every public name is visible.
     Star,
@@ -140,14 +120,277 @@ impl ResolutionContext {
 fn group_bindings(
     bindings: Vec<(FileId, FileId, ImportBinding)>,
 ) -> HashMap<FileId, Vec<(FileId, ImportBinding)>> {
+    let mut seen: HashSet<(FileId, FileId, ImportBinding)> = HashSet::with_capacity(bindings.len());
     let mut grouped: HashMap<FileId, Vec<(FileId, ImportBinding)>> = HashMap::new();
     for (source, target, binding) in bindings {
-        let entry = grouped.entry(source).or_default();
-        if !entry.iter().any(|(t, b)| *t == target && *b == binding) {
-            entry.push((target, binding));
+        if seen.insert((source, target, binding.clone())) {
+            grouped.entry(source).or_default().push((target, binding));
         }
     }
     grouped
+}
+
+#[derive(Clone, Copy)]
+struct PubSym<'a> {
+    file_id: FileId,
+    symbol: SymbolId,
+    lang: LangId,
+    path: &'a Path,
+    name: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct TransitiveEntry<'a> {
+    file_id: FileId,
+    symbol: SymbolId,
+    lang: LangId,
+    path: &'a Path,
+}
+
+struct ImportCondensation<'a> {
+    scc_of: HashMap<FileId, usize>,
+    scc_own_pub: Vec<Vec<PubSym<'a>>>,
+    shared_scc_map: Vec<Option<HashMap<&'a str, Vec<TransitiveEntry<'a>>>>>,
+    reachable_sccs: Vec<Vec<usize>>,
+}
+
+fn push_ranked<'a>(
+    staged: &mut HashMap<&'a str, (u8, Vec<Staged<'a>>)>,
+    name: &'a str,
+    symbol: SymbolId,
+    confidence: f32,
+    rank: u8,
+    path: &'a Path,
+) {
+    match staged.get_mut(name) {
+        Some((best, group)) => {
+            if rank > *best {
+                return;
+            }
+            if rank < *best {
+                *best = rank;
+                group.clear();
+            }
+            group.push(Staged {
+                symbol,
+                confidence,
+                rank,
+                path,
+            });
+        }
+        None => {
+            staged.insert(
+                name,
+                (
+                    rank,
+                    vec![Staged {
+                        symbol,
+                        confidence,
+                        rank,
+                        path,
+                    }],
+                ),
+            );
+        }
+    }
+}
+
+/// Condense the import graph into SCCs, emit cycle diagnostics once, and index
+/// public symbols per SCC for O(1) shadowed skips during scope builds.
+fn condense_imports<'a>(
+    ctx: &'a ResolutionContext,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ImportCondensation<'a> {
+    use petgraph::algo::tarjan_scc;
+    use petgraph::graph::DiGraph;
+
+    let mut id_to_node = HashMap::with_capacity(ctx.symbol_index.len());
+    let mut import_graph = DiGraph::<FileId, (), u32>::with_capacity(
+        ctx.symbol_index.len(),
+        ctx.import_adjacency.values().map(Vec::len).sum(),
+    );
+
+    let ensure_node = |fid: FileId,
+                       map: &mut HashMap<FileId, petgraph::graph::NodeIndex<u32>>,
+                       graph: &mut DiGraph<FileId, (), u32>| {
+        *map.entry(fid).or_insert_with(|| graph.add_node(fid))
+    };
+
+    for &fid in ctx.symbol_index.keys() {
+        ensure_node(fid, &mut id_to_node, &mut import_graph);
+    }
+    for (&from, neighbors) in &ctx.import_adjacency {
+        let from_idx = ensure_node(from, &mut id_to_node, &mut import_graph);
+        for &to in neighbors {
+            let to_idx = ensure_node(to, &mut id_to_node, &mut import_graph);
+            import_graph.add_edge(from_idx, to_idx, ());
+        }
+    }
+
+    let sccs = tarjan_scc(&import_graph);
+    let num_sccs = sccs.len();
+    let mut scc_of = HashMap::with_capacity(import_graph.node_count());
+    let mut scc_own_pub: Vec<Vec<PubSym<'a>>> = vec![Vec::new(); num_sccs];
+
+    for (scc_id, members) in sccs.iter().enumerate() {
+        for &node_idx in members {
+            let fid = import_graph[node_idx];
+            scc_of.insert(fid, scc_id);
+
+            let Some(symbols) = ctx.symbol_index.get(&fid) else {
+                continue;
+            };
+            let default_vis = ctx
+                .file_languages
+                .get(&fid)
+                .map(|&lang| crate::language::spec_for(lang).default_visibility)
+                .unwrap_or(crate::language::DefaultVisibility::PublicByDefault);
+            let path: &Path = ctx
+                .file_paths
+                .get(&fid)
+                .map(PathBuf::as_path)
+                .unwrap_or_else(|| Path::new(""));
+            let pub_by_default = matches!(
+                default_vis,
+                crate::language::DefaultVisibility::PublicByDefault
+            );
+            for (sym_id, name, sym_lang, visibility) in symbols {
+                let is_public = match visibility {
+                    Some(Visibility::Public) => true,
+                    Some(Visibility::Private) => false,
+                    None => pub_by_default,
+                };
+                if is_public {
+                    scc_own_pub[scc_id].push(PubSym {
+                        file_id: fid,
+                        symbol: *sym_id,
+                        lang: *sym_lang,
+                        path,
+                        name: name.as_str(),
+                    });
+                }
+            }
+        }
+    }
+
+    // Collect circular-import diagnostics deterministically in (target path, source path) order.
+    let mut cycle_diags: Vec<(&Path, Diagnostic)> = Vec::new();
+    let mut scc_deps: Vec<Vec<usize>> = vec![Vec::new(); num_sccs];
+    for (&u, neighbors) in &ctx.import_adjacency {
+        let Some(&scc_u) = scc_of.get(&u) else {
+            continue;
+        };
+        for &v in neighbors {
+            let Some(&scc_v) = scc_of.get(&v) else {
+                continue;
+            };
+            if scc_u == scc_v {
+                if ctx.symbol_index.contains_key(&v) {
+                    let u_path = ctx
+                        .file_paths
+                        .get(&u)
+                        .cloned()
+                        .unwrap_or_else(|| PathBuf::from("<unknown>"));
+                    let v_path = ctx
+                        .file_paths
+                        .get(&v)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "<unknown>".to_string());
+                    let sort_target = ctx
+                        .file_paths
+                        .get(&v)
+                        .map(PathBuf::as_path)
+                        .unwrap_or_else(|| Path::new(""));
+                    cycle_diags.push((
+                        sort_target,
+                        Diagnostic {
+                            path: u_path.clone(),
+                            severity: Severity::Warning,
+                            message: format!(
+                                "circular import detected: {} imports {}, closing a dependency cycle",
+                                u_path.display(),
+                                v_path
+                            ),
+                            source_range: None,
+                        },
+                    ));
+                }
+            } else {
+                scc_deps[scc_u].push(scc_v);
+            }
+        }
+    }
+    cycle_diags.sort_by(|a, b| a.0.cmp(b.0).then(a.1.path.cmp(&b.1.path)));
+    diagnostics.extend(cycle_diags.into_iter().map(|(_, d)| d));
+
+    for deps in &mut scc_deps {
+        deps.sort_unstable();
+        deps.dedup();
+    }
+
+    // tarjan_scc emits SCCs in reverse topological order: deps have indices < c.
+    let words = num_sccs.div_ceil(64);
+    let mut reach_bits: Vec<Vec<u64>> = vec![vec![0u64; words]; num_sccs];
+    let mut reachable_sccs: Vec<Vec<usize>> = vec![Vec::new(); num_sccs];
+    for c in 0..num_sccs {
+        reach_bits[c][c / 64] |= 1u64 << (c % 64);
+        for &dep in &scc_deps[c] {
+            let (low, high) = reach_bits.split_at_mut(c);
+            for (dst, src) in high[0].iter_mut().zip(low[dep].iter()) {
+                *dst |= *src;
+            }
+        }
+        let mut list = Vec::new();
+        for (w, &word) in reach_bits[c].iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as usize;
+                list.push(w * 64 + tz);
+                bits &= bits - 1;
+            }
+        }
+        reachable_sccs[c] = list;
+    }
+
+    // Build shared name-bucketed maps only for multi-file SCCs, where many files
+    // query the same reachable symbols and rank-0/1 shadowing skips entire buckets.
+    let mut shared_scc_map: Vec<Option<HashMap<&'a str, Vec<TransitiveEntry<'a>>>>> =
+        vec![None; num_sccs];
+    for (c, members) in sccs.iter().enumerate() {
+        if members.len() > 1 {
+            let mut by_name: HashMap<&'a str, Vec<TransitiveEntry<'a>>> = HashMap::new();
+            for &dep in &reachable_sccs[c] {
+                for sym in &scc_own_pub[dep] {
+                    by_name.entry(sym.name).or_default().push(TransitiveEntry {
+                        file_id: sym.file_id,
+                        symbol: sym.symbol,
+                        lang: sym.lang,
+                        path: sym.path,
+                    });
+                }
+            }
+            shared_scc_map[c] = Some(by_name);
+        }
+    }
+
+    ImportCondensation {
+        scc_of,
+        scc_own_pub,
+        shared_scc_map,
+        reachable_sccs,
+    }
+}
+
+fn transitive_rank(source_lang: Option<LangId>, sym_lang: LangId) -> (f32, u8) {
+    let same_lang = source_lang.is_some() && source_lang == Some(sym_lang);
+    let diff_lang = source_lang.is_some() && source_lang != Some(sym_lang);
+    let confidence = if diff_lang {
+        CONFIDENCE_CROSS_LANGUAGE
+    } else {
+        CONFIDENCE_TRANSITIVE
+    };
+    let rank = if same_lang { 2 } else { 3 };
+    (confidence, rank)
 }
 
 /// Pre-computed visible scope for each file.
@@ -162,80 +405,91 @@ pub struct FlattenedScopeCache {
 impl FlattenedScopeCache {
     /// Build the scope cache from the file->symbols index and import adjacency.
     ///
-    /// For each file, BFS over import edges, collecting public symbols from
-    /// reachable files. Direct imports expose names through their binding;
-    /// deeper levels stay file-level. Confidence decays with distance:
+    /// Uses SCC condensation over the import graph and rank-gated symbol staging
+    /// while preserving exact direct-import bindings and cycle diagnostics:
     /// - 1.0: own file or direct import, same language
     /// - 0.8: transitive import, same language
     /// - 0.6: cross-language imports
     pub fn build(ctx: &ResolutionContext, diagnostics: &mut Vec<Diagnostic>) -> Self {
-        let mut results: Vec<(FileId, ScopeMap, Vec<Diagnostic>)> = ctx
+        let cond = condense_imports(ctx, diagnostics);
+        let scopes: HashMap<FileId, ScopeMap> = ctx
             .symbol_index
             .par_iter()
-            .map(|(&file_id, _)| {
-                let (scope, diags) = Self::compute_scope(file_id, ctx);
-                (file_id, scope, diags)
-            })
+            .map(|(&file_id, _)| (file_id, Self::compute_scope(file_id, ctx, &cond)))
             .collect();
-
-        // The parallel pass returns in hash order; diagnostics must follow the
-        // file path so two runs report the same sequence.
-        results.sort_by(|a, b| ctx.file_paths.get(&a.0).cmp(&ctx.file_paths.get(&b.0)));
-
-        let mut scopes = HashMap::with_capacity(results.len());
-        for (file_id, scope, diags) in results {
-            scopes.insert(file_id, scope);
-            diagnostics.extend(diags);
-        }
 
         Self { scopes }
     }
 
-    fn compute_scope(file_id: FileId, ctx: &ResolutionContext) -> (ScopeMap, Vec<Diagnostic>) {
-        let mut diagnostics = Vec::new();
+    fn compute_scope(
+        file_id: FileId,
+        ctx: &ResolutionContext,
+        cond: &ImportCondensation<'_>,
+    ) -> ScopeMap {
         let source_lang = ctx.file_languages.get(&file_id).copied();
-        let mut visited: HashSet<FileId> = HashSet::new();
-        let mut queue: VecDeque<(FileId, usize)> = VecDeque::new();
+        let own_path = ctx
+            .file_paths
+            .get(&file_id)
+            .map(PathBuf::as_path)
+            .unwrap_or_else(|| Path::new(""));
 
-        queue.push_back((file_id, 0));
+        let mut staged: HashMap<&str, (u8, Vec<Staged<'_>>)> = HashMap::new();
 
-        // This file's direct import bindings, grouped by target. An unknown
-        // direct edge behaves as unfiltered.
-        let mut direct: HashMap<FileId, Vec<ImportBinding>> = HashMap::new();
-        if let Some(edges) = ctx.import_bindings.get(&file_id) {
-            for (target, binding) in edges {
-                let entry: &mut Vec<ImportBinding> = direct.entry(*target).or_default();
-                if !entry.contains(binding) {
-                    entry.push(binding.clone());
+        // Rank 0: own symbols (public and private).
+        if let Some(own_symbols) = ctx.symbol_index.get(&file_id) {
+            for (sym_id, name, _, _) in own_symbols {
+                push_ranked(
+                    &mut staged,
+                    name.as_str(),
+                    *sym_id,
+                    CONFIDENCE_OWN_OR_DIRECT,
+                    0,
+                    own_path,
+                );
+            }
+        }
+
+        // Collect deduplicated direct import targets (distance 1).
+        let mut direct_set: HashSet<FileId> = HashSet::new();
+        let mut direct_targets: Vec<FileId> = Vec::new();
+        if let Some(neighbors) = ctx.import_adjacency.get(&file_id) {
+            for &neighbor in neighbors {
+                if neighbor != file_id && direct_set.insert(neighbor) {
+                    direct_targets.push(neighbor);
                 }
             }
         }
 
-        // Staged by the name a symbol is exposed under. Borrowed keys keep the
-        // candidate loop allocation-free; the map owns its names once, after
-        // shadowing picks the survivors.
-        let mut staged: HashMap<&str, Vec<Staged<'_>>> = HashMap::new();
-
-        while let Some((current, distance)) = queue.pop_front() {
-            if !visited.insert(current) {
-                continue;
+        if !direct_targets.is_empty() {
+            let mut direct: HashMap<FileId, Vec<&ImportBinding>> = HashMap::new();
+            if let Some(edges) = ctx.import_bindings.get(&file_id) {
+                for (target, binding) in edges {
+                    let entry = direct.entry(*target).or_default();
+                    if !entry.contains(&binding) {
+                        entry.push(binding);
+                    }
+                }
             }
 
-            if let Some(symbols) = ctx.symbol_index.get(&current) {
+            for &target in &direct_targets {
+                let Some(symbols) = ctx.symbol_index.get(&target) else {
+                    continue;
+                };
                 let default_vis = ctx
                     .file_languages
-                    .get(&current)
+                    .get(&target)
                     .map(|&lang| crate::language::spec_for(lang).default_visibility)
                     .unwrap_or(crate::language::DefaultVisibility::PublicByDefault);
+                let pub_by_default = matches!(
+                    default_vis,
+                    crate::language::DefaultVisibility::PublicByDefault
+                );
                 let path: &Path = ctx
                     .file_paths
-                    .get(&current)
+                    .get(&target)
                     .map(PathBuf::as_path)
                     .unwrap_or_else(|| Path::new(""));
-                // Bindings describe direct imports; deeper levels stay file-level.
-                let bindings = (distance == 1)
-                    .then(|| direct.get(&current).map(Vec::as_slice))
-                    .flatten();
+                let bindings = direct.get(&target).map(Vec::as_slice);
                 let precise = bindings.is_some_and(|list| {
                     !list.is_empty()
                         && list
@@ -249,93 +503,88 @@ impl FlattenedScopeCache {
                 for (sym_id, name, sym_lang, visibility) in symbols {
                     let is_public = match visibility {
                         Some(Visibility::Public) => true,
-                        Some(Visibility::Private) => current == file_id,
-                        None => {
-                            matches!(
-                                default_vis,
-                                crate::language::DefaultVisibility::PublicByDefault
-                            ) || current == file_id
-                        }
+                        Some(Visibility::Private) => false,
+                        None => pub_by_default,
                     };
-
                     if !is_public {
                         continue;
                     }
 
                     let same_lang = source_lang.is_some() && source_lang == Some(*sym_lang);
                     let diff_lang = source_lang.is_some() && source_lang != Some(*sym_lang);
-
-                    let confidence = if distance == 0 || (distance == 1 && same_lang) {
+                    let confidence = if same_lang {
                         CONFIDENCE_OWN_OR_DIRECT
                     } else if diff_lang {
                         CONFIDENCE_CROSS_LANGUAGE
                     } else {
                         CONFIDENCE_TRANSITIVE
                     };
-
-                    // Rank classes follow the shadowing rule: the own file wins,
-                    // then a direct same-language import, then a transitive one,
-                    // and a cross-language import comes last.
-                    let rank = if distance == 0 {
-                        0u8
-                    } else if distance == 1 && same_lang {
-                        1
-                    } else if same_lang {
-                        2
-                    } else {
-                        3
-                    };
+                    let rank = if same_lang { 1 } else { 3 };
 
                     if open {
-                        push_staged(&mut staged, name, *sym_id, confidence, rank, path);
+                        push_ranked(&mut staged, name, *sym_id, confidence, rank, path);
                     }
                     if let Some(bindings) = bindings {
                         for local in local_spellings(name, open, bindings) {
-                            push_staged(&mut staged, local, *sym_id, confidence, rank, path);
+                            push_ranked(&mut staged, local, *sym_id, confidence, rank, path);
                         }
                     }
                 }
             }
 
-            if let Some(neighbors) = ctx.import_adjacency.get(&current) {
-                for &neighbor in neighbors {
-                    if !visited.contains(&neighbor) {
-                        queue.push_back((neighbor, distance + 1));
-                    } else if neighbor == file_id {
-                        let path = ctx
-                            .file_paths
-                            .get(&current)
-                            .cloned()
-                            .unwrap_or_else(|| PathBuf::from("<unknown>"));
-                        let root_path = ctx
-                            .file_paths
-                            .get(&file_id)
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "<unknown>".to_string());
-                        diagnostics.push(Diagnostic {
-                            path: path.clone(),
-                            severity: Severity::Warning,
-                            message: format!(
-                                "circular import detected: {} imports {}, closing a dependency cycle",
-                                path.display(),
-                                root_path
-                            ),
-                            source_range: None,
-                        });
+            // Distance >= 2: transitive reachable SCCs, excluding self and direct imports.
+            if let Some(&scc_id) = cond.scc_of.get(&file_id) {
+                if let Some(by_name) = &cond.shared_scc_map[scc_id] {
+                    for (&name, entries) in by_name {
+                        if staged.get(name).is_some_and(|(best, _)| *best <= 1) {
+                            continue;
+                        }
+                        for entry in entries {
+                            if entry.file_id == file_id || direct_set.contains(&entry.file_id) {
+                                continue;
+                            }
+                            let (confidence, rank) = transitive_rank(source_lang, entry.lang);
+                            push_ranked(
+                                &mut staged,
+                                name,
+                                entry.symbol,
+                                confidence,
+                                rank,
+                                entry.path,
+                            );
+                        }
+                    }
+                } else {
+                    for &dep in &cond.reachable_sccs[scc_id] {
+                        if dep == scc_id {
+                            continue;
+                        }
+                        for sym in &cond.scc_own_pub[dep] {
+                            if sym.file_id == file_id || direct_set.contains(&sym.file_id) {
+                                continue;
+                            }
+                            if staged.get(sym.name).is_some_and(|(best, _)| *best <= 1) {
+                                continue;
+                            }
+                            let (confidence, rank) = transitive_rank(source_lang, sym.lang);
+                            push_ranked(
+                                &mut staged,
+                                sym.name,
+                                sym.symbol,
+                                confidence,
+                                rank,
+                                sym.path,
+                            );
+                        }
                     }
                 }
             }
         }
 
-        // Nearer definitions shadow farther ones. The remaining candidates keep
-        // a total order: rank, confidence, path, then identifier. The raw
-        // identifier comes last, because it is unique only inside a run.
+        // Remaining candidates keep a deterministic total order: rank, confidence,
+        // path, then raw identifier.
         let mut scope: ScopeMap = HashMap::with_capacity(staged.len());
-        for (name, mut group) in staged {
-            let best = group.iter().map(|candidate| candidate.rank).min();
-            if let Some(best) = best {
-                group.retain(|candidate| candidate.rank == best);
-            }
+        for (name, (_, mut group)) in staged {
             group.sort_by(|a, b| {
                 a.rank
                     .cmp(&b.rank)
@@ -352,7 +601,7 @@ impl FlattenedScopeCache {
             );
         }
 
-        (scope, diagnostics)
+        scope
     }
 
     /// Look up a name in a file's flattened scope.
@@ -563,7 +812,7 @@ where
 fn local_spellings<'a>(
     declared: &str,
     open: bool,
-    bindings: &'a [ImportBinding],
+    bindings: &[&'a ImportBinding],
 ) -> impl Iterator<Item = &'a str> {
     bindings.iter().filter_map(move |binding| match binding {
         ImportBinding::Named { original, local }
@@ -1212,10 +1461,11 @@ mod tests {
 
     #[test]
     fn identity_binding_exposes_the_declared_name_once() {
-        let bindings = vec![ImportBinding::Named {
+        let binding = ImportBinding::Named {
             original: "helper".into(),
             local: "helper".into(),
-        }];
+        };
+        let bindings = [&binding];
         assert_eq!(
             local_spellings("helper", false, &bindings).collect::<Vec<_>>(),
             ["helper"],
@@ -1340,6 +1590,104 @@ mod tests {
         assert_eq!(
             import_binding_for(LangId::Go, &import(None, Some("alias"), false)),
             ImportBinding::Unfiltered
+        );
+    }
+
+    #[test]
+    fn direct_named_import_keeps_filtering_even_with_transitive_path() {
+        let a = FileId::new(1).unwrap();
+        let b = FileId::new(2).unwrap();
+        let c = FileId::new(3).unwrap();
+        let foo = SymbolId::new(10).unwrap();
+        let bar = SymbolId::new(11).unwrap();
+
+        let ctx = ResolutionContext {
+            symbol_index: HashMap::from([
+                (a, vec![]),
+                (
+                    b,
+                    vec![
+                        (foo, "foo".into(), LangId::Python, Some(Visibility::Public)),
+                        (bar, "bar".into(), LangId::Python, Some(Visibility::Public)),
+                    ],
+                ),
+                (c, vec![]),
+            ]),
+            import_adjacency: HashMap::from([(a, vec![b, c]), (c, vec![b])]),
+            file_languages: HashMap::from([
+                (a, LangId::Python),
+                (b, LangId::Python),
+                (c, LangId::Python),
+            ]),
+            file_paths: HashMap::from([
+                (a, PathBuf::from("a.py")),
+                (b, PathBuf::from("b.py")),
+                (c, PathBuf::from("c.py")),
+            ]),
+            import_bindings: HashMap::from([(
+                a,
+                vec![(
+                    b,
+                    ImportBinding::Named {
+                        original: "foo".into(),
+                        local: "foo".into(),
+                    },
+                )],
+            )]),
+        };
+
+        let mut diagnostics = Vec::new();
+        let cache = FlattenedScopeCache::build(&ctx, &mut diagnostics);
+        assert!(diagnostics.is_empty());
+        assert_eq!(
+            cache.resolve(a, "foo"),
+            Some(&[(foo, CONFIDENCE_OWN_OR_DIRECT)][..])
+        );
+        assert!(
+            cache.resolve(a, "bar").is_none(),
+            "transitive path through c must not leak unimported b.bar"
+        );
+    }
+
+    #[test]
+    fn scc_condensation_emits_circular_diagnostics_and_resolves_cycle() {
+        let a = FileId::new(1).unwrap();
+        let b = FileId::new(2).unwrap();
+        let fa = SymbolId::new(10).unwrap();
+        let fb = SymbolId::new(20).unwrap();
+
+        let ctx = ResolutionContext {
+            symbol_index: HashMap::from([
+                (
+                    a,
+                    vec![(fa, "alpha".into(), LangId::Python, Some(Visibility::Public))],
+                ),
+                (
+                    b,
+                    vec![(fb, "beta".into(), LangId::Python, Some(Visibility::Public))],
+                ),
+            ]),
+            import_adjacency: HashMap::from([(a, vec![b]), (b, vec![a])]),
+            file_languages: HashMap::from([(a, LangId::Python), (b, LangId::Python)]),
+            file_paths: HashMap::from([(a, PathBuf::from("a.py")), (b, PathBuf::from("b.py"))]),
+            import_bindings: HashMap::new(),
+        };
+
+        let mut diagnostics = Vec::new();
+        let cache = FlattenedScopeCache::build(&ctx, &mut diagnostics);
+        assert_eq!(diagnostics.len(), 2);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.message.contains("circular import detected"))
+        );
+        assert_eq!(
+            cache.resolve(a, "beta"),
+            Some(&[(fb, CONFIDENCE_OWN_OR_DIRECT)][..])
+        );
+        assert_eq!(
+            cache.resolve(b, "alpha"),
+            Some(&[(fa, CONFIDENCE_OWN_OR_DIRECT)][..])
         );
     }
 }
