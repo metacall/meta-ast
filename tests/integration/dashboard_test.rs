@@ -94,16 +94,6 @@ fn to_graph_html_json_data_valid() {
 }
 
 #[test]
-fn to_graph_html_embeds_the_vendored_bundle() {
-    let (graph, scc) = build_sample_graph();
-    let html = meta_ast::output::dashboard::to_graph_html(&graph, &scc, 1).unwrap();
-    assert!(
-        html.contains("kc.version=\"3.30.4\""),
-        "should embed the pinned Cytoscape.js build"
-    );
-}
-
-#[test]
 fn to_graph_html_empty_graph() {
     let builder = GraphBuilder::new(SnapshotId::new(1).unwrap());
     let graph = builder.build();

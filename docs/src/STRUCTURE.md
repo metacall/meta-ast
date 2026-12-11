@@ -452,13 +452,9 @@ The `--diagnostics json` report renders `severity` as lowercase (`warning`/`erro
 
 Tree-sitter queries are hardcoded constants in each language pack. If a query fails to compile, it indicates a programmer bug in the shipped query text, not a runtime input error.
 
-**Strategy**: `compile_query` uses `panic!()` rather than `std::process::abort()` or `Result` propagation.
+**Strategy**: `compile_query_checked` compiles each query inside `LazyLock<Result<Query, String>>` and returns `Error::Query` on failure, turning broken query text into a per-file diagnostic instead of aborting.
 
-**Why not `abort()`**: `panic!()` runs destructors, is propagated by rayon, and integrates with Rust's panic infrastructure. `abort()` skips all cleanup.
-
-**Why not `Result`**: Queries are compiled inside `LazyLock<T>::new()` closures which require `FnOnce() -> T` (infallible return).
-
-**Mitigation**: `language::validate_queries()` eagerly initializes all 16 `LazyLock` statics at startup, ensuring any query bug panics immediately rather than after processing files.
+**Startup check**: `language::validate_queries()` eagerly checks all 18 `LazyLock` statics when a caller wants fail-fast verification at startup.
 
 ---
 

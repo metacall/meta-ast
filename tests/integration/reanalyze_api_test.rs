@@ -2,7 +2,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use meta_ast::model::{SnapshotId, SymbolId};
+use meta_ast::model::SnapshotId;
+#[cfg(feature = "metacall-deploy")]
+use meta_ast::model::SymbolId;
 use meta_ast::{
     ExtractionCache, FileExtraction, GraphBuilder, LangId, Overlay, WatchState, fingerprint,
     reanalyze_extractions,
