@@ -8,8 +8,7 @@ use meta_ast::graph::GraphBuilder;
 use meta_ast::model::SnapshotId;
 use meta_ast::output::graph::{GraphOutput, SCHEMA_VERSION};
 
-#[test]
-fn datagraph_export_from_pipeline() {
+fn python_export() -> GraphOutput {
     let root = Path::new("tests/fixtures/python");
     let files = meta_ast::input::discover_files(root, None).unwrap();
     assert!(!files.is_empty());
@@ -23,7 +22,12 @@ fn datagraph_export_from_pipeline() {
         &mut diags,
     );
 
-    let export = GraphOutput::from_graph(&graph, None, 1);
+    GraphOutput::from_graph(&graph, None, 1)
+}
+
+#[test]
+fn datagraph_export_from_pipeline() {
+    let export = python_export();
     assert_eq!(export.schema_version, SCHEMA_VERSION);
     assert!(
         export.metadata.node_count > 0,
@@ -39,18 +43,7 @@ fn datagraph_export_from_pipeline() {
 
 #[test]
 fn datagraph_export_file_node_fields() {
-    let root = Path::new("tests/fixtures/python");
-    let files = meta_ast::input::discover_files(root, None).unwrap();
-    let result = meta_ast::extractor::extract(&files);
-    let mut diags = Vec::new();
-    let (graph, _scc) = GraphBuilder::from_extractions(
-        &result.files,
-        root,
-        SnapshotId::new(1).unwrap(),
-        &mut diags,
-    );
-
-    let export = GraphOutput::from_graph(&graph, None, 1);
+    let export = python_export();
     let file_nodes: Vec<_> = export.nodes.iter().filter(|n| n.kind == "file").collect();
     assert!(!file_nodes.is_empty(), "should have file nodes");
     for node in file_nodes {
@@ -62,18 +55,7 @@ fn datagraph_export_file_node_fields() {
 
 #[test]
 fn datagraph_export_symbol_node_fields() {
-    let root = Path::new("tests/fixtures/python");
-    let files = meta_ast::input::discover_files(root, None).unwrap();
-    let result = meta_ast::extractor::extract(&files);
-    let mut diags = Vec::new();
-    let (graph, _scc) = GraphBuilder::from_extractions(
-        &result.files,
-        root,
-        SnapshotId::new(1).unwrap(),
-        &mut diags,
-    );
-
-    let export = GraphOutput::from_graph(&graph, None, 1);
+    let export = python_export();
     let symbol_nodes: Vec<_> = export.nodes.iter().filter(|n| n.kind == "symbol").collect();
     assert!(!symbol_nodes.is_empty(), "should have symbol nodes");
     for node in symbol_nodes {
@@ -92,18 +74,7 @@ fn datagraph_export_symbol_node_fields() {
 
 #[test]
 fn datagraph_export_edges_have_required_fields() {
-    let root = Path::new("tests/fixtures/python");
-    let files = meta_ast::input::discover_files(root, None).unwrap();
-    let result = meta_ast::extractor::extract(&files);
-    let mut diags = Vec::new();
-    let (graph, _scc) = GraphBuilder::from_extractions(
-        &result.files,
-        root,
-        SnapshotId::new(1).unwrap(),
-        &mut diags,
-    );
-
-    let export = GraphOutput::from_graph(&graph, None, 1);
+    let export = python_export();
     for edge in &export.edges {
         assert!(edge.source <= export.metadata.node_count);
         assert!(edge.target <= export.metadata.node_count);
@@ -119,18 +90,7 @@ fn datagraph_export_edges_have_required_fields() {
 
 #[test]
 fn datagraph_export_json_roundtrip() {
-    let root = Path::new("tests/fixtures/python");
-    let files = meta_ast::input::discover_files(root, None).unwrap();
-    let result = meta_ast::extractor::extract(&files);
-    let mut diags = Vec::new();
-    let (graph, _scc) = GraphBuilder::from_extractions(
-        &result.files,
-        root,
-        SnapshotId::new(1).unwrap(),
-        &mut diags,
-    );
-
-    let export = GraphOutput::from_graph(&graph, None, 1);
+    let export = python_export();
     let json = serde_json::to_string_pretty(&export).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
 

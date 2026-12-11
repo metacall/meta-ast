@@ -8,38 +8,38 @@ This document defines the module layout, data structures, design patterns, langu
 
 ```
 src/
-├── cache.rs                BLAKE3 fingerprinting and the extraction cache
-├── error.rs                Error + Diagnostic types (thiserror)
-├── lib.rs                  Public API re-exports
-├── main.rs                 CLI entry point: parse, subscriber setup, dispatch
-├── pipeline.rs             Full graph analysis orchestration, one assembly path for both entry points
-├── reanalyze.rs            Incremental re-analysis: overlays, diffs, cache reuse
+├── cache.rs                BLAKE3 fingerprinting and extraction cache (pub(crate), re-exported in lib.rs)
+├── error.rs                thiserror Error enum
+├── lib.rs                  Crate root, curated public re-exports, feature-gated interface/deploy/watch modules
+├── main.rs                 CLI entry point (requires cli feature): parse, subscriber setup, dispatch
+├── pipeline.rs             Full graph analysis orchestration (GraphAnalysis, build_analysis, analyze_graph)
+├── reanalyze.rs            Incremental re-analysis (pub(crate), re-exported in lib.rs)
 ├── deploy/
 │   ├── check.rs                check_cut_fairness() - bijection check between cuts and rpc_stub edges
-│   ├── client_call.rs          Client call resolution: load aware first, then the global name index
+│   ├── client_call.rs          Client call resolution and post-pass graph application (apply_client_calls*)
 │   ├── config.rs               DeployConfig and its defaults
 │   ├── cut.rs                  find_cross_language_cuts(), find_oversized_pod_cut(), CutEdge, CutAnnotation
-│   ├── dependency.rs           One table of lockfile and manifest sources plus one reader per format
+│   ├── dependency.rs           Lockfile and manifest table plus readers
 │   ├── manifest.rs             generate_pod_manifest(), PodManifest, ManifestEdge
 │   ├── mesh.rs                 generate_mesh_annotation(), DeploymentUnit, CrossLanguageEdge
 │   ├── metrics.rs              compute_file_metrics(), compute_pod_metrics(), FileMetrics
-│   ├── mod.rs                  Entry: run_deploy() in named stages, DeployConfig, add_metacall_edge()
+│   ├── mod.rs                  Entry: run_deploy(), DeployConfig, add_metacall_edge()
 │   ├── pod.rs                  Union-Find partition_into_pods(), PodPartition, InterPodEdge
-│   ├── scanner.rs              tree-sitter call-site detection, CallSite, CallSiteVariant, confidence
+│   ├── scanner.rs              scan_file() and parallel scan_extractions() for MetaCall call sites
 │   └── tags.rs                 LangId <-> MetaCall runtime tag mapping
 ├── extractor/
-│   └── mod.rs                  Pipeline orchestration: parallel parse + extract per file (symbols, imports, references, call sites)
+│   └── mod.rs                  Parallel parse and extract per file (symbols, imports, references)
 ├── graph/
-│   ├── builder.rs              GraphBuilder: named stages for files, symbols, imports, references and client calls; AnalysisParts (graph, scc, scope, references, client-call records)
-│   ├── edge.rs                 EdgeKind enum (Ownership / Import / Reference) with confidence, one merge rule, confidence_tier
+│   ├── builder.rs              GraphBuilder: files, symbols, imports, references, SCC; AnalysisParts
+│   ├── edge.rs                 EdgeKind enum (Ownership / Import / Reference) with confidence and confidence_tier
 │   ├── mod.rs                  CodeGraph (DiGraph), add_edge_normalized, re-exports
-│   ├── naming.rs               Node display name and kind name; one authority for the graph output
+│   ├── naming.rs               Node display name and kind name
 │   ├── node.rs                 NodeData enum (File / Symbol / External)
-│   ├── resolver.rs             FlattenedScopeCache, ResolutionContext, resolve_references_detailed, ResolvedReference, resolve_all_references
-│   └── scc.rs                  Tarjan SCC + DeployabilityHint in a single edge walk
+│   ├── resolver.rs             FlattenedScopeCache, ResolutionContext, resolve_references_detailed, ResolvedReference
+│   └── scc.rs                  Tarjan SCC + DeployabilityHint
 ├── input/
 │   └── mod.rs                  File discovery, filtering, language routing, portable paths
-├── interface/
+├── interface/                  CLI surface (gated behind default feature cli)
 │   ├── args.rs                 Clap derive structs: Cli + Command, global flags, Inspect/Graph/Deploy args
 │   ├── banner.rs               Startup banner
 │   ├── commands.rs             Command implementations: inspect, graph, watch and deploy
@@ -50,10 +50,10 @@ src/
 │   ├── common.rs               extract_with_spec, extract_imports_and_references_with_spec, associate_docstrings
 │   ├── cpp.rs                  C++ queries + extraction
 │   ├── go.rs                   Go queries + extraction
-│   ├── import_resolver.rs      ImportResolver trait, stateful resolvers (Python, Go, JS, TS)
+│   ├── import_resolver.rs      ImportResolver enum (StatelessResolver, PythonResolver, GoModResolver, NodeResolver)
 │   ├── javascript.rs           JavaScript queries + extraction
-│   ├── mod.rs                  LangId enum, LanguageSpec struct, DefaultVisibility, DocCommentConfig, the query registry
-│   ├── pack.rs                 define_language_pack! macro: query statics, fallible accessors, spec literal and snapshot scaffolding
+│   ├── mod.rs                  LanguageSpec struct, DefaultVisibility, DocCommentConfig, spec_for(), grammar_for()
+│   ├── pack.rs                 define_language_pack! macro
 │   ├── python.rs               Python queries + extraction
 │   ├── ruby.rs                 Ruby queries + extraction
 │   ├── rust.rs                 Rust queries + extraction
@@ -61,47 +61,48 @@ src/
 │   └── typescript.rs           TypeScript queries + extraction
 ├── model/
 │   ├── ids.rs                  FileId, SymbolId, SnapshotId (newtyped NonZeroU32; generator starts at 1)
-│   ├── mod.rs                  Symbol, SymbolKind, SourceRange, UnresolvedImport, UnresolvedReference, FileExtraction
+│   ├── mod.rs                  LangId, Diagnostic, Severity, Symbol, SymbolKind, SourceRange, FileExtraction
 │   └── output.rs               InspectOutput, FuncEntry, ClassEntry, ObjectEntry
 ├── output/
-│   ├── dashboard.rs            Interactive HTML dashboard with the vendored Cytoscape bundle (--html, --open)
-│   ├── emitter.rs              EmitConfig, emit_inspect(), emit_graph() - CLI output dispatch
+│   ├── dashboard.rs            Interactive HTML dashboard with vendored Cytoscape bundle
+│   ├── emitter.rs              EmitConfig, emit_inspect(), emit_graph() (webbrowser gated behind cli)
 │   ├── graph.rs                Unified GraphOutput (schema_version, metadata, nodes, edges, sccs, deployability)
 │   ├── inspect.rs              Inspect-compatible JSON/YAML emission
-│   ├── mod.rs                  OutputFormat and the single default output path
+│   ├── mod.rs                  OutputFormat (Yaml gated behind cli) and default_output_path()
 │   └── shard/
 │       ├── edge.rs                 ShardEdge, ShardEdgeKind, restore_shard_edges()
 │       ├── error.rs                ShardError enum
-│       ├── file.rs                 ShardFile, ShardSymbol, write_shard(), read_shard()
+│       ├── file.rs                 ShardFile (SHARD_SCHEMA_VERSION = 7), ShardSymbol, write_shard(), read_shard()
 │       ├── header.rs               ShardHeader, write_header(), read_header()
 │       ├── index.rs                load_index(), hardened index verification
 │       ├── manifest.rs             ShardManifestRecord, write_manifest(), read_manifest()
 │       ├── mod.rs                  Module root, re-exports, unit tests
-│       └── name.rs                 Portable shard naming: the name plan, the collision key and parent hierarchy resolution
+│       └── name.rs                 Portable shard naming and collision keys
 ├── parser/
-│   └── mod.rs                  Tree-sitter parser lifecycle, parse function
-└── watch/
-    ├── config.rs               WatchConfig: debounce, emit configuration and the diagnostic policy
-    ├── mod.rs                  IncrementalCache, WatchState, re-analysis entry point, run_watch
-    └── watcher.rs              Debounced notify loop with a stop flag and a failure count
+│   └── mod.rs                  Tree-sitter thread-local parser pool (pub(crate))
+└── watch/                      Watch mode (gated behind watch feature)
+    ├── config.rs               WatchConfig (debounce, languages)
+    ├── mod.rs                  run_watch and re-exports
+    └── watcher.rs              Debounced notify loop with stop flag, calls caller callback with &[Diagnostic]
 ```
 
 ### Module dependency direction
 
 ```
-CLI (interface/)
-  → Pipeline (pipeline.rs)  → orchestrates the full graph analysis
-    → Extractor (extractor/) → depends on model + language + parser
-      → Parser (parser/)     → depends on language (grammar dispatch)
-    → Graph (graph/)         → depends on model + petgraph
-      → Resolver (graph/resolver.rs) → cross-file reference resolution
-    → Input (input/)         → depends on language (detection)
-  → Output (output/)         → depends on model + graph
-  → Deploy (deploy/)         → depends on pipeline + graph + input [feature: metacall-deploy]
-  → Error (error.rs)         ← cross-cutting
+Model (model/)                -> zero internal crate imports, zero feature gates
+Language (language/)          -> model, error
+Parser (parser/)              -> model, language, error
+Input (input/)                -> model, language, error
+Extractor (extractor/)        -> model, language, parser, error
+Graph (graph/)                -> model, language, error
+Pipeline (pipeline.rs)        -> model, input, extractor, graph, error
+Output (output/)              -> model, graph, pipeline, error
+Deploy (deploy/)              -> model, extractor, parser, graph, pipeline, output, input, language, error [feature: metacall-deploy]
+Watch (watch/)                -> model, reanalyze, pipeline, error [feature: watch]
+CLI (interface/)              -> all library layers [feature: cli (default)]
 ```
 
-Outer layers depend on inner layers. The model layer has zero knowledge of parsing, I/O, or language specifics.
+Outer layers depend on inner layers. `model` has zero knowledge of parsing, I/O, CLI, or deploy concepts.
 
 ---
 
@@ -261,13 +262,12 @@ pub struct LanguageSpec {
 
 ### 3.2 LangId Enum
 
-The aggregate dispatch enum. `#[non_exhaustive]` for forward compatibility:
+Defined in `src/model/mod.rs` with explicit `Display`, `FromStr`, and `as_str` implementations. `#[non_exhaustive]` for forward compatibility:
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, strum::Display, strum::AsRefStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
 #[repr(usize)]
 pub enum LangId {
     Python,
@@ -284,37 +284,14 @@ pub enum LangId {
 
 ### 3.3 Stateful Import Resolution Seam
 
-To support complex stateful import resolution (e.g. resolving paths using configuration files like `tsconfig.json` or module boundary scanning like `go.mod`), `meta-ast` implements a hybrid seam combining static `LanguageSpec` specs with a stateful `ImportResolver` trait:
+To support stateful import resolution (for example `go.mod` module scanning or filesystem probe caching), `src/language/import_resolver.rs` dispatches statically through the `ImportResolver` enum rather than trait objects:
 
-```rust
-pub trait ImportResolver: Send + Sync {
-    fn resolve(
-        &self,
-        raw: &str,
-        source_dir: &Path,
-        project_root: &Path,
-    ) -> Option<PathBuf>;
-}
-```
+- `Stateless(LangId)`: delegates to the static `LanguageSpec::import_path_resolver` fn pointer.
+- `Python(PythonResolver)`: memoizes filesystem existence probes with `RwLock`.
+- `Go(GoModResolver)`: scans and caches the `go.mod` module boundary with `OnceLock`.
+- `Node(NodeResolver)`: memoizes extension and index probes for JavaScript/TypeScript/TSX.
 
-#### Hybrid Resolution Bridge
-
-1. **`LanguageSpec`** remains static and `const` (containing a stateless `import_path_resolver` fn pointer).
-2. **`ImportResolver`** represents a stateful trait interface.
-3. Concrete adapters bridge the two:
-   - `StatelessResolver`: Zero-cost wrapper delegating to static fn pointers.
-   - `PythonResolver`, `GoModResolver`, `NodeResolver`: concrete structs implementing `ImportResolver` that memoize filesystem probes.
-4. **`make_resolver(LangId) -> Box<dyn ImportResolver>`**: Factory function constructing the stateful resolver for each language dynamically.
-
-#### Stateful Caching and Memoization Engines
-
-To guarantee maximum throughput and avoid redundant filesystem traversal during large-scale workspace parsing, the stateful resolvers employ optimized, thread-safe caching strategies:
-
-- **`OnceLock` Module Boundary Scanning (`GoModResolver`)**: Scans for the root `go.mod` file and parses the module path at most once per execution using a standard `OnceLock`. Subsequent resolution calls query the in-memory boundary in $O(1)$ time.
-- **`RwLock` File Existence Memoization (`PythonResolver`, `NodeResolver`)**: memoizes `exists()` and `is_file()` checks in an `RwLock<HashMap<PathBuf, bool>>`, which removes repeated system calls during candidate extension resolution while staying safe for concurrency.
-- **Stateless Fallback**: When candidate paths do not match or cannot be resolved using stateful logic, all resolvers gracefully fallback to their underlying stateless `LanguageSpec` function pointer, ensuring 100% backward compatibility.
-
-During graph assembly, `make_resolver` builds one resolver set per graph build, so a memoized probe never outlives the build that created it.
+`resolver_for(LangId)` builds one resolver instance per graph build, so memoized probes stay scoped to that build and fall back to the static resolver when no filesystem match applies.
 
 ### 3.4 Adding a New Language
 
@@ -419,12 +396,32 @@ pub enum Error {
     #[error("config: {0}")]
     Config(String),
 
+    #[error("identifier space exhausted")]
+    IdExhausted,
+
+    #[error("analysis reported {errors} error(s) and {warnings} warning(s)")]
+    Diagnostics { errors: usize, warnings: usize },
+
+    #[error("invalid source URI '{uri}': {message}")]
+    InvalidSourceUri { uri: String, message: String },
+
     #[error("graph error: {0}")]
     Graph(String),
+
+    #[error("serialization: {0}")]
+    Serialize(String),
+
+    #[cfg(feature = "metacall-deploy")]
+    #[error("deploy: {0}")]
+    Deploy(String),
+
+    #[cfg(feature = "watch")]
+    #[error("watch: {0}")]
+    Watch(String),
 }
 ```
 
-Library uses `Result<T, Error>` with `?` propagation. Application boundary (CLI) uses `anyhow::Result`.
+Both library APIs and the CLI entry point propagate `Result<T, Error>`.
 
 ### 6.2 Diagnostics
 
@@ -468,11 +465,10 @@ Tree-sitter queries are hardcoded constants in each language pack. If a query fa
 | `impl From<X> for Error` | Automatic error conversion for `?` propagation |
 | `AtomicU32` | Thread-safe ID generation (counter starts at 1; 0 is the invalid `NonZeroU32` niche) |
 | `NonZeroU32` niche | `Option<Id>` collapses to 4 bytes via the `NonZeroU32` niche optimization |
-| `serde` derive | All serializable types with `#[serde(rename_all = "snake_case")]` |
+| `serde` derive | Serializable types with `#[serde(rename_all = "snake_case")]` |
 | `thiserror` derive | Error types with formatted messages |
-| `clap` derive | CLI argument structs |
+| `clap` derive | CLI argument structs (under `cli` feature) |
 | rayon `par_iter` | File-level parallelism |
-| `strum` derives | `LangId` display/serialization |
 | `LazyLock` | Language query static initialization |
 
 ---
@@ -483,7 +479,7 @@ Tree-sitter queries are hardcoded constants in each language pack. If a query fa
 
 | Crate | Version | Purpose |
 | ------- | --------- | --------- |
-| `tree-sitter` | 0.27.0 | Core parsing |
+| `tree-sitter` | 0.27.2 | Core parsing |
 | `tree-sitter-python` | 0.25.0 | Python grammar |
 | `tree-sitter-javascript` | 0.25.0 | JavaScript grammar |
 | `tree-sitter-typescript` | 0.23.2 | TypeScript + TSX grammars |
@@ -494,34 +490,35 @@ Tree-sitter queries are hardcoded constants in each language pack. If a query fa
 | `tree-sitter-ruby` | 0.23.1 | Ruby grammar |
 | `petgraph` | 0.8.3 | Directed graph + Tarjan SCC |
 | `serde` + `serde_json` | 1.0 | JSON serialization |
-| `url` | 2.5 | File URI parsing for editor overlays |
-| `yaml_serde` | 0.10 | YAML serialization |
-| `strum` | 0.28 | Enum derive macros (Display, AsRefStr) |
-| `webbrowser` | 1.2 | Auto-open HTML dashboard in browser |
-| `clap` | 4.6 | CLI (derive API, env, color) |
+| `url` | 2.5 | File URI parsing for editor overlays and dashboard URLs |
+| `yaml_serde` | 0.10 | YAML serialization (optional under `cli`) |
+| `webbrowser` | 1.2 | Auto-open HTML dashboard in browser (optional under `cli`) |
+| `clap` | 4.6 | CLI derive API, env, color (optional under `cli`) |
 | `rayon` | 1.12 | Parallel file processing |
-| `thiserror` | 2.0 | Library error types |
-| `anyhow` | 1.0 | Application error boundary |
+| `thiserror` | 2.0 | Error types across library and CLI |
 | `dunce` | 1.0 | Cross-platform path canonicalization |
 | `ignore` | 0.4 | Gitignore-aware file walking |
-| `blake3` | 1.8 | Cryptographic content hashing (optional under `watch`) |
-| `notify` | 8.2 | File system notification watcher (optional under `watch`) |
-| `notify-debouncer-mini` | 0.7 | Debounced event loop (optional under `watch`) |
-| `tracing` + `tracing-subscriber` | 0.1 / 0.3 | Structured diagnostics |
+| `blake3` | 1.8 | Content hashing for extraction caching |
+| `notify` | 9.0.0 | File system notification watcher (optional under `watch`) |
+| `notify-debouncer-mini` | 0.8.0 | Debounced event loop (optional under `watch`) |
+| `tracing` + `tracing-subscriber` | 0.1 / 0.3 | Structured diagnostics (`tracing-subscriber` optional under `cli`) |
 
 ### 8.2 Development Dependencies
 
 | Crate | Version | Purpose |
 | ------- | --------- | --------- |
-| `insta` | 1.48 | Snapshot testing for JSON output contracts |
-| `criterion` | 0.8 | Benchmark gating (`pipeline`, `graph`, `incremental`) |
+| `insta` | 1.49 | Snapshot testing for JSON output contracts |
+| `criterion` | 0.8 | Benchmark gating (`pipeline`, `graph`, `incremental`, `deploy`) |
+| `proptest` | 1.12 | Property-based graph contract tests |
 | `tempfile` | 3.27 | Temporary filesystem test fixtures |
 
 ### 8.3 Feature Flags
 
 | Feature | Purpose |
 |---------|---------|
-| `metacall-deploy` | Generate MetaCall deployment manifests and mesh annotations |
+| `default` | Enables `cli` so bare builds produce the `meta-ast` binary |
+| `cli` | Gates `interface`, `OutputFormat::Yaml`, browser launch, and CLI dependencies (`clap`, `webbrowser`, `tracing-subscriber`, `yaml_serde`) |
+| `metacall-deploy` | Scan extractions for MetaCall sites, apply client-call edges, generate deployment manifests and mesh annotations |
 | `watch` | Debounced file-system watch mode with incremental re-analysis |
 
 ---
