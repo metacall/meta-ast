@@ -283,6 +283,7 @@ fn debounced_watcher_smoke() {
 }
 
 /// Watch configuration for the policy tests: fast debounce, no language filter.
+#[cfg(feature = "cli")]
 fn policy_config() -> meta_ast::watch::WatchConfig {
     meta_ast::watch::WatchConfig {
         debounce: std::time::Duration::from_millis(50),
@@ -292,6 +293,7 @@ fn policy_config() -> meta_ast::watch::WatchConfig {
 
 /// Run the watcher over a project with one unparsable file and return the
 /// result of the loop once it stops.
+#[cfg(feature = "cli")]
 fn run_policy_watch(
     root: &Path,
     fail_on: meta_ast::interface::report::FailOn,
@@ -334,6 +336,7 @@ fn run_policy_watch(
     handle.join().unwrap()
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn a_tripped_policy_fails_the_watch_run_when_it_stops() {
     let tmp = TmpDir::new();
@@ -348,6 +351,7 @@ fn a_tripped_policy_fails_the_watch_run_when_it_stops() {
     );
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn a_warning_keeps_a_default_watch_run_alive() {
     let tmp = TmpDir::new();

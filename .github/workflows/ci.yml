@@ -55,6 +55,7 @@ jobs:
       - name: Check every feature combination
         run: |
           cargo check --no-default-features
+          cargo check --no-default-features --features cli
           cargo check --no-default-features --features watch
           cargo check --no-default-features --features metacall-deploy
           cargo check --all-features

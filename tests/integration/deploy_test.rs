@@ -202,6 +202,7 @@ mod deploy_tests {
     }
 
     /// `-f yaml` must write the manifests in the requested format.
+    #[cfg(feature = "cli")]
     #[test]
     fn deploy_yaml_format_writes_yaml_artifacts() {
         let root =
@@ -244,26 +245,25 @@ mod deploy_tests {
     #[test]
     fn deploy_reports_an_unknown_load_tag() {
         let dir = tempdir().unwrap();
+        let out_dir = tempdir().unwrap();
         fs::write(
             dir.path().join("app.py"),
             "from metacall import metacall_load_from_file\n\nmetacall_load_from_file(\"wasm\", [\"a.wasm\"])\n",
         )
         .unwrap();
 
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_meta-ast"))
-            .arg("deploy")
-            .arg(dir.path())
-            .arg("--out")
-            .arg(dir.path().join("out"))
-            .env("RUST_LOG", "warn")
-            .output()
-            .unwrap();
+        let diagnostics = run_deploy(DeployConfig {
+            root: dir.path().to_path_buf(),
+            out: out_dir.path().to_path_buf(),
+            format: OutputFormat::Json,
+            check: false,
+            max_pod_size: 20,
+        })
+        .expect("Deploy failed");
 
-        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
         assert!(
-            text.contains("wasm"),
-            "the unmappable tag must be named in a diagnostic, got:\n{text}"
+            diagnostics.iter().any(|d| d.message.contains("wasm")),
+            "the unmappable tag must be named in a diagnostic, got: {diagnostics:?}"
         );
     }
 
