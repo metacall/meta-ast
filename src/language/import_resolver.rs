@@ -1,23 +1,26 @@
-//! Stateful import path resolution seam.
-//!
-//! Provides the `ImportResolver` trait and a `StatelessResolver` adapter
-//! that wraps existing stateless function pointers, allowing gradual
-//! migration to stateful per-language resolvers.
+//! Import path resolution per language via enum dispatch.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-/// Stateful import path resolution seam.
-///
-/// Implementors resolve a raw import string to an on-disk path within a project.
-/// The interface is stateful (takes `&self`) to allow implementors to cache
-/// config file reads (tsconfig.json, go.mod, sys.path) on first use.
-pub trait ImportResolver: Send + Sync {
-    fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf>;
+/// Per-language import resolver with memoized filesystem/config state.
+pub enum ImportResolver {
+    Python(PythonResolver),
+    Go(GoModResolver),
+    Node(NodeResolver),
+    Stateless(StatelessResolver),
+}
 
-    /// Invalidate any memoized filesystem state or configuration caches.
-    fn clear_cache(&self) {}
+impl ImportResolver {
+    pub fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
+        match self {
+            Self::Python(r) => r.resolve(raw, source_dir, project_root),
+            Self::Go(r) => r.resolve(raw, source_dir, project_root),
+            Self::Node(r) => r.resolve(raw, source_dir, project_root),
+            Self::Stateless(r) => r.resolve(raw, source_dir, project_root),
+        }
+    }
 }
 
 /// Strip quote chars that wrap an import specifier.
@@ -205,9 +208,6 @@ pub(crate) fn find_go_module(project_root: &Path) -> Option<(PathBuf, String)> {
 }
 
 /// Zero-cost adapter wrapping a stateless function pointer.
-///
-/// Bridges the existing `LanguageSpec.import_path_resolver` fn pointers
-/// to the `ImportResolver` trait without changing the `LanguageSpec` struct.
 pub struct StatelessResolver {
     f: fn(&str, &Path, &Path) -> Option<PathBuf>,
 }
@@ -216,10 +216,8 @@ impl StatelessResolver {
     pub fn new(f: fn(&str, &Path, &Path) -> Option<PathBuf>) -> Self {
         Self { f }
     }
-}
 
-impl ImportResolver for StatelessResolver {
-    fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
+    pub fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
         (self.f)(raw, source_dir, project_root).map(simplified_path)
     }
 }
@@ -230,50 +228,38 @@ impl ImportResolver for StatelessResolver {
 /// found on the next resolve instead of being answered from a stale entry.
 pub struct PythonResolver {
     f: fn(&str, &Path, &Path) -> Option<PathBuf>,
-    exists_cache: RwLock<HashMap<PathBuf, bool>>,
+    exists_cache: RwLock<HashSet<PathBuf>>,
 }
 
 impl PythonResolver {
     pub fn new(f: fn(&str, &Path, &Path) -> Option<PathBuf>) -> Self {
         Self {
             f,
-            exists_cache: RwLock::new(HashMap::new()),
+            exists_cache: RwLock::new(HashSet::new()),
         }
     }
 
-    pub fn clear_cache(&self) {
-        let mut cache = self
-            .exists_cache
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner());
-        cache.clear();
-    }
-}
-
-impl ImportResolver for PythonResolver {
-    fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
+    pub fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
         let check_exists = |path: &Path| -> bool {
-            let cache_val = self
+            if self
                 .exists_cache
                 .read()
                 .ok()
-                .and_then(|cache| cache.get(path).copied());
-            if let Some(res) = cache_val {
-                return res;
+                .is_some_and(|cache| cache.contains(path))
+            {
+                return true;
             }
             let res = path.exists();
             if res && let Ok(mut cache) = self.exists_cache.write() {
-                cache.insert(path.to_path_buf(), res);
+                cache.insert(path.to_path_buf());
             }
             res
         };
 
         if let Some((init_path, _)) = python_candidate_paths(raw, source_dir, project_root) {
-            // A dots-only import names the package itself; like any other
-            // candidate it resolves only when the file exists, so a missing
-            // `__init__.py` reports a miss instead of a phantom path.
+            // dots-only imports resolve only if __init__.py exists
             if check_exists(&init_path) {
-                return Some(init_path);
+                return Some(simplified_path(init_path));
             }
         } else {
             return None;
@@ -281,16 +267,12 @@ impl ImportResolver for PythonResolver {
 
         (self.f)(raw, source_dir, project_root).map(simplified_path)
     }
-
-    fn clear_cache(&self) {
-        PythonResolver::clear_cache(self);
-    }
 }
 
 /// Stateful resolver for Go module import paths.
 pub struct GoModResolver {
     f: fn(&str, &Path, &Path) -> Option<PathBuf>,
-    cached_module: RwLock<Option<Option<(PathBuf, String)>>>,
+    cached_module: RwLock<Option<(PathBuf, String)>>,
 }
 
 impl GoModResolver {
@@ -301,20 +283,9 @@ impl GoModResolver {
         }
     }
 
-    pub fn clear_cache(&self) {
-        let mut guard = self
-            .cached_module
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner());
-        *guard = None;
-    }
-}
-
-impl ImportResolver for GoModResolver {
-    fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
+    pub fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
         let raw = strip_import_quotes(raw);
         if raw.is_empty() || raw.starts_with('.') {
-            // Go modules reject relative imports, so there is no path to build.
             return None;
         }
 
@@ -324,15 +295,14 @@ impl ImportResolver for GoModResolver {
             .ok()
             .and_then(|guard| guard.clone());
         let module_info = match cached {
-            Some(info) => info,
+            Some(info) => Some(info),
             None => {
-                // A missing go.mod is re-checked on the next resolve, so a
-                // module file written after the first miss is not cached away.
+                // re-check missing go.mod on the next resolve
                 let computed = find_go_module(project_root);
                 if let Some(found) = computed.as_ref()
                     && let Ok(mut guard) = self.cached_module.write()
                 {
-                    *guard = Some(Some(found.clone()));
+                    *guard = Some(found.clone());
                 }
                 computed
             }
@@ -346,11 +316,8 @@ impl ImportResolver for GoModResolver {
         if let Some((dir, module_name)) = matched_module {
             let relative = raw[module_name.len()..].trim_start_matches('/');
             if relative.is_empty() {
-                // A package is a directory. One file cannot represent it.
                 return None;
             }
-            // Never fabricate the target: a package path without its file
-            // is a miss, not an external node named by a phantom path.
             let candidate = dir.join(relative).with_extension("go");
             if candidate.is_file() {
                 return Some(simplified_path(candidate));
@@ -359,20 +326,13 @@ impl ImportResolver for GoModResolver {
 
         (self.f)(raw, source_dir, project_root).map(simplified_path)
     }
-
-    fn clear_cache(&self) {
-        GoModResolver::clear_cache(self);
-    }
 }
 
 /// Stateful resolver for JavaScript-family import paths.
-///
-/// Parameterized by extension list so JS and TS/TSX share one core.
-/// JS probes Node-style extensions, TS probes TS-family extensions.
 pub struct NodeResolver {
     f: fn(&str, &Path, &Path) -> Option<PathBuf>,
     extensions: &'static [&'static str],
-    is_file_cache: RwLock<HashMap<PathBuf, bool>>,
+    is_file_cache: RwLock<HashSet<PathBuf>>,
 }
 
 /// Node-style extensions probed by the JS resolver.
@@ -388,38 +348,28 @@ impl NodeResolver {
         Self {
             f,
             extensions,
-            is_file_cache: RwLock::new(HashMap::new()),
+            is_file_cache: RwLock::new(HashSet::new()),
         }
     }
 
-    pub fn clear_cache(&self) {
-        let mut cache = self
-            .is_file_cache
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner());
-        cache.clear();
-    }
-}
-
-impl ImportResolver for NodeResolver {
-    fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
+    pub fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
         let raw = strip_import_quotes(raw);
         if raw.is_empty() {
             return None;
         }
 
         let check_is_file = |path: &Path| -> bool {
-            let cache_val = self
+            if self
                 .is_file_cache
                 .read()
                 .ok()
-                .and_then(|cache| cache.get(path).copied());
-            if let Some(res) = cache_val {
-                return res;
+                .is_some_and(|cache| cache.contains(path))
+            {
+                return true;
             }
             let res = path.is_file();
             if res && let Ok(mut cache) = self.is_file_cache.write() {
-                cache.insert(path.to_path_buf(), res);
+                cache.insert(path.to_path_buf());
             }
             res
         };
@@ -428,32 +378,21 @@ impl ImportResolver for NodeResolver {
             return (self.f)(raw, source_dir, project_root).map(simplified_path);
         }
 
-        // A relative miss is a miss: fabricating the joined path would turn
-        // a missing file into an external node instead of the warning the
-        // builder emits for unresolved relative imports.
         probe_relative(raw, source_dir, self.extensions, &check_is_file)
-    }
-
-    fn clear_cache(&self) {
-        NodeResolver::clear_cache(self);
     }
 }
 
-/// Construct a boxed `ImportResolver` for the given language.
-///
-/// Wraps the existing stateless fn pointer from `LanguageSpec` into
-/// a language-specific resolver (PythonResolver, TsConfigResolver, etc.)
-/// allowing gradual, modular migration to stateful resolution.
-pub fn make_resolver(lang: crate::language::LangId) -> Box<dyn ImportResolver> {
+/// Construct an `ImportResolver` for the given language.
+pub fn make_resolver(lang: crate::language::LangId) -> ImportResolver {
     let f = lang.spec().import_path_resolver;
     match lang {
-        crate::language::LangId::Python => Box::new(PythonResolver::new(f)),
-        crate::language::LangId::Go => Box::new(GoModResolver::new(f)),
-        crate::language::LangId::JavaScript => Box::new(NodeResolver::new(f, JS_EXTS)),
+        crate::language::LangId::Python => ImportResolver::Python(PythonResolver::new(f)),
+        crate::language::LangId::Go => ImportResolver::Go(GoModResolver::new(f)),
+        crate::language::LangId::JavaScript => ImportResolver::Node(NodeResolver::new(f, JS_EXTS)),
         crate::language::LangId::TypeScript | crate::language::LangId::Tsx => {
-            Box::new(NodeResolver::new(f, TS_EXTS))
+            ImportResolver::Node(NodeResolver::new(f, TS_EXTS))
         }
-        _ => Box::new(StatelessResolver::new(f)),
+        _ => ImportResolver::Stateless(StatelessResolver::new(f)),
     }
 }
 
@@ -491,18 +430,6 @@ mod tests {
         let result = resolver.resolve("b", Path::new("/proj/a"), Path::new("/proj"));
         // We just verify it doesn't panic and returns an Option
         let _ = result; // may be None if /proj/a/b.py doesn't exist on disk - that's fine
-    }
-
-    #[test]
-    fn import_resolver_trait_is_object_safe() {
-        // This test verifies the trait can be used as a trait object
-        fn accepts_boxed(_resolver: &dyn ImportResolver) {}
-
-        fn null_resolver(_raw: &str, _src: &Path, _root: &Path) -> Option<PathBuf> {
-            None
-        }
-        let resolver = StatelessResolver::new(null_resolver);
-        accepts_boxed(&resolver);
     }
 
     #[test]
@@ -811,84 +738,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
-    #[test]
-    fn resolver_clear_cache_invalidates_memoized_state() {
-        let temp_dir = std::env::temp_dir().join("resolver_clear_cache_invalidates_memoized_state");
-        if temp_dir.exists() {
-            let _ = std::fs::remove_dir_all(&temp_dir);
-        }
-        std::fs::create_dir_all(&temp_dir).unwrap();
-
-        // 1. Python resolver cache invalidation
-        let pkg_dir = temp_dir.join("py_pkg");
-        std::fs::create_dir_all(&pkg_dir).unwrap();
-        let init_py = pkg_dir.join("__init__.py");
-        std::fs::write(&init_py, "").unwrap();
-        let py_resolver = make_resolver(crate::language::LangId::Python);
-        assert_eq!(
-            py_resolver.resolve("py_pkg", &temp_dir, &temp_dir),
-            Some(init_py.clone())
-        );
-        std::fs::remove_file(&init_py).unwrap();
-        // Still cached:
-        assert_eq!(
-            py_resolver.resolve("py_pkg", &temp_dir, &temp_dir),
-            Some(init_py.clone())
-        );
-        // Invalidate:
-        py_resolver.clear_cache();
-        assert_eq!(py_resolver.resolve("py_pkg", &temp_dir, &temp_dir), None);
-
-        // 2. Go resolver cache invalidation
-        let go_mod_path = temp_dir.join("go.mod");
-        std::fs::write(&go_mod_path, "module oldmod\n").unwrap();
-        touch(&temp_dir.join("sub.go"));
-        let go_resolver = make_resolver(crate::language::LangId::Go);
-        assert_eq!(
-            go_resolver.resolve("oldmod/sub", &temp_dir, &temp_dir),
-            Some(temp_dir.join("sub.go"))
-        );
-        std::fs::write(&go_mod_path, "module newmod\n").unwrap();
-        // Still cached to oldmod:
-        assert_eq!(
-            go_resolver.resolve("oldmod/sub", &temp_dir, &temp_dir),
-            Some(temp_dir.join("sub.go"))
-        );
-        // Invalidate:
-        go_resolver.clear_cache();
-        assert_eq!(
-            go_resolver.resolve("oldmod/sub", &temp_dir, &temp_dir),
-            None
-        );
-        assert_eq!(
-            go_resolver.resolve("newmod/sub", &temp_dir, &temp_dir),
-            Some(temp_dir.join("sub.go"))
-        );
-
-        // 3. TypeScript resolver cache invalidation
-        let ts_file = temp_dir.join("ts_file.ts");
-        std::fs::write(&ts_file, "").unwrap();
-        let ts_resolver = make_resolver(crate::language::LangId::TypeScript);
-        assert_eq!(
-            ts_resolver.resolve("./ts_file", &temp_dir, &temp_dir),
-            Some(ts_file.clone())
-        );
-        std::fs::remove_file(&ts_file).unwrap();
-        // Still cached:
-        assert_eq!(
-            ts_resolver.resolve("./ts_file", &temp_dir, &temp_dir),
-            Some(ts_file)
-        );
-        // Invalidate:
-        ts_resolver.clear_cache();
-        assert_eq!(
-            ts_resolver.resolve("./ts_file", &temp_dir, &temp_dir),
-            None,
-            "a deleted file stays a miss after invalidation"
-        );
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
     #[test]
     fn python_resolver_finds_a_module_created_after_a_miss() {
         fn no_fallback(_raw: &str, _source: &Path, _root: &Path) -> Option<PathBuf> {

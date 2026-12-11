@@ -466,9 +466,6 @@ where
 {
     let mut resolvers = HashMap::new();
     let mut bindings = Vec::new();
-    for lang in crate::language::LangId::all() {
-        resolvers.insert(lang, crate::language::import_resolver::make_resolver(lang));
-    }
 
     for file in extractions {
         let file = file.borrow();
@@ -479,9 +476,9 @@ where
             .path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."));
-        let Some(resolver) = resolvers.get(&file.lang) else {
-            continue;
-        };
+        let resolver = resolvers
+            .entry(file.lang)
+            .or_insert_with(|| crate::language::import_resolver::make_resolver(file.lang));
         for import in &file.imports {
             let specifier = import_specifier_for(file.lang, import);
             match resolver.resolve(&specifier, source_dir, root) {
