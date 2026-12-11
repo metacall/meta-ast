@@ -1,6 +1,6 @@
 //! Polyglot static analysis: symbol extraction and cross-language dependency
 //! graphs from nine source languages, with optional MetaCall deployment
-//! manifests and dataflow extraction.
+//! manifests.
 pub mod cache;
 pub mod error;
 pub mod extractor;
@@ -20,9 +20,6 @@ pub mod watch;
 #[cfg(feature = "metacall-deploy")]
 pub mod deploy;
 
-#[cfg(feature = "dataflow")]
-pub mod sink;
-
 pub use cache::{ExtractionCache, Fingerprint, fingerprint};
 pub use error::{Diagnostic, Error, Severity};
 pub use extractor::{
@@ -32,8 +29,7 @@ pub use extractor::{
 pub use input::detect_language;
 pub use language::{LangId, LanguageSpec};
 pub use model::{
-    DataNode, DataNodeId, DataScope, FileExtraction, FlowEdge, FlowKind, Symbol, SymbolId,
-    SymbolKind, UnresolvedImport, UnresolvedReference, Visibility,
+    FileExtraction, Symbol, SymbolId, SymbolKind, UnresolvedImport, UnresolvedReference, Visibility,
 };
 pub use reanalyze::{ChangeSet, Overlay, WatchState, incremental_reanalyze, reanalyze_extractions};
 
@@ -53,10 +49,10 @@ pub use graph::{
 // Shard and index re-exports
 pub use output::shard::{
     INDEX_DIR_NAME, IndexLoadOptions, IndexLoadStats, LoadedIndex, LoadedShard,
-    SHARD_SCHEMA_VERSION, ShardEdge, ShardEdgeKind, ShardError, ShardFile, ShardFlowKind,
-    ShardHeader, ShardManifestRecord, ShardNamePlan, ShardSymbol, collision_key,
-    is_safe_shard_name, is_writable_name, load_index, plan_shard_file_names, read_header,
-    read_manifest, read_shard, restore_shard_edges, write_header, write_manifest, write_shard,
+    SHARD_SCHEMA_VERSION, ShardEdge, ShardEdgeKind, ShardError, ShardFile, ShardHeader,
+    ShardManifestRecord, ShardNamePlan, ShardSymbol, collision_key, is_safe_shard_name,
+    is_writable_name, load_index, plan_shard_file_names, read_header, read_manifest, read_shard,
+    restore_shard_edges, write_header, write_manifest, write_shard,
 };
 pub use pipeline::{GraphAnalysis, SnapshotMeta, snapshot_meta};
 

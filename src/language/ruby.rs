@@ -10,7 +10,6 @@
 //! `require_relative` names resolve against the source directory only.
 //!
 //! Documented limitations:
-//! - No dataflow extraction. The Ruby stub lives in `dataflow.rs`.
 //! - `=begin...=end` block comments are not treated as docstrings.
 //! - `attr_reader`, `alias`, `include`, and `extend` are not handled.
 //! - Extension-less `Gemfile` and `Rakefile` are not detected.

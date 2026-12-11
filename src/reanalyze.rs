@@ -257,15 +257,6 @@ pub fn reanalyze_extractions(
 
     let max_id = state.cache.max_symbol_id();
     let next_symbol_id = max_id.checked_add(1).ok_or(crate::Error::IdExhausted)?;
-    #[cfg(feature = "dataflow")]
-    let next_data_id = state
-        .cache
-        .max_data_node_id()
-        .checked_add(1)
-        .ok_or(crate::Error::IdExhausted)?;
-    #[cfg(feature = "dataflow")]
-    let id_generators = ExtractionIdGenerators::with_starts(next_symbol_id, next_data_id);
-    #[cfg(not(feature = "dataflow"))]
     let id_generators = ExtractionIdGenerators::with_symbol_start(next_symbol_id);
 
     let options = ExtractOptions {
@@ -561,36 +552,6 @@ mod tests {
         ids.sort();
         let expected: Vec<u32> = (1..=3).collect();
         assert_eq!(ids, expected, "symbol IDs must be unique and contiguous");
-    }
-
-    #[cfg(feature = "dataflow")]
-    #[test]
-    fn data_node_ids_no_collision_on_re_extract() {
-        let root = temp_dir("data_idcol");
-        write_file(&root, "a.py", "x = 1\ny = x + 1\n");
-        write_file(&root, "b.py", "z = 2\n");
-
-        let mut state = WatchState::new();
-        let (_, _, _) = incremental_reanalyze(&root, None, &mut state).unwrap();
-
-        write_file(&root, "b.py", "z = 2\nw = z + 3\n");
-
-        let (_, _, _) = incremental_reanalyze(&root, None, &mut state).unwrap();
-
-        let mut ids: Vec<u32> = state
-            .cache
-            .extractions
-            .values()
-            .flat_map(|ext| ext.data_nodes.iter().map(|d| d.id.to_raw()))
-            .collect();
-        let original_len = ids.len();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(
-            ids.len(),
-            original_len,
-            "data node IDs must be unique across re-extractions"
-        );
     }
 
     #[test]
