@@ -10,35 +10,29 @@
 
 ### Parsing
 
-- `tree-sitter` + language crates (`c`, `cpp`, `python`, `javascript`, `typescript`, `rust`, `go`)
+- `tree-sitter` + language crates (`c`, `cpp`, `go`, `javascript`, `python`, `ruby`, `rust`, `typescript`)
 - Rationale: robust incremental parsing and grammar-level extraction.
 - Language crates provide battle-tested queries and node definitions.
-- `python`, `javascript`, `typescript` as a start in every iteration.
 
 ### Graph and SCC
 
 - `petgraph`
 - Rationale: mature directed graph algorithms and built-in Tarjan SCC.
 
-### Serialization
+### Serialization and URIs
 
-- `serde`, `serde_json`, `yaml_serde`
-- Rationale: stable, standard JSON and YAML contract tooling.
+- `serde`, `serde_json`, `url`, `yaml_serde` (optional under `cli`)
+- Rationale: standard JSON contracts, `file://` URI handling, and optional YAML emission.
 
 ### CLI and watch
 
-- `clap`, `notify`, `notify-debouncer-mini`, `blake3`
-- Rationale: battle-tested CLI ergonomics with color, derive, and env support. `notify` and `notify-debouncer-mini` provide OS file events for watch mode. `blake3` provides fast, deterministic cryptographic content hashing for file change fingerprinting.
+- `clap` (optional under `cli`), `notify`, `notify-debouncer-mini` (both optional under `watch`), `blake3`
+- Rationale: CLI ergonomics, OS file events for watch mode, and deterministic BLAKE3 content hashing for incremental extraction reuse.
 
 ### Parallelism
 
 - `rayon`
 - Rationale: data-parallel file processing with work-stealing. A thread-local pool of `Parser` instances (`thread_local!`) enables safe parallel parse + extract per-file without non-`Sync` parser contention.
-
-### Enum utilities
-
-- `strum`
-- Rationale: derive macros for Display, EnumIter, EnumString on enums.
 
 ### Filesystem
 
@@ -47,28 +41,35 @@
 
 ### Browser
 
-- `webbrowser`
+- `webbrowser` (optional under `cli`)
 - Rationale: auto-open HTML dashboard in the user's default browser.
+
+### Logging and tracing
+
+- `tracing`, `tracing-subscriber` (optional under `cli`)
+- Rationale: structured diagnostics in library code without forcing a subscriber on library consumers.
 
 ### Error handling
 
-- `thiserror` (library errors), `anyhow` (application boundary)
-- Rationale: explicit typed errors + practical context propagation.
+- `thiserror` (library errors), `anyhow` (optional under `cli`, CLI boundary)
+- Rationale: explicit typed `meta_ast::Error` in library APIs plus contextual propagation in CLI commands while keeping `--no-default-features` free of `anyhow`.
 
 ## 3. Development dependencies
 
 - `insta` - snapshot testing for JSON output contracts.
-- `criterion` - benchmark gating (`pipeline`, `graph`, and `incremental`).
+- `criterion` - benchmark gating (`pipeline`, `graph`, `incremental`, and `deploy`).
+- `proptest` - property-based graph contract tests.
 - `tempfile` - isolated filesystem fixtures for integration testing.
 
 ## 4. Feature flags
 
-- `watch` - debounced file-system watch mode with incremental re-analysis and BLAKE3 fingerprinting.
-- `metacall-deploy` - includes deploy scanner/manifest/mesh generators for MetaCall deployment manifest generation.
+- `default` - enables `cli` so bare builds produce the `meta-ast` binary.
+- `cli` - enables `anyhow`, `clap`, `webbrowser`, `tracing-subscriber`, `yaml_serde`, `interface`, and `OutputFormat::Yaml`.
+- `watch` - debounced file-system watch mode with OS file notifications (`notify`, `notify-debouncer-mini`).
+- `metacall-deploy` - deploy post-pass scanner, client-call edge resolver, and pod/mesh manifest generators.
 
 ## 5. Recommended additions
 
-- `tracing`, `tracing-subscriber` - structured observability.
 - `cbindgen` - C ABI header generation when ABI phase begins.
 
 ## 6. Alternatives and trade-offs

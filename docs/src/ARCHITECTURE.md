@@ -14,24 +14,24 @@
 3. Query-based symbol extraction per language pack.
 4. Intermediate symbol model normalization.
 5. Dependency graph construction (initial node + file edges).
-6. Import path resolution via stateful resolvers implementing the `ImportResolver` trait (mapping import strings to file paths/IDs, supporting stateful configs like `tsconfig.json` and disk caches).
+6. Import path resolution via stateful resolvers (`ImportResolver` enum in `language/import_resolver.rs`, mapping import strings to file paths/IDs without trait-object allocations).
 7. Cross-file reference resolution via `FlattenedScopeCache` (DFS the import graph once per file, then O(1) scope lookups).
 8. SCC analysis (Tarjan) and Deployment Unit annotation.
-9. Output emission (JSON, YAML, or interactive HTML dashboard).
-10. _(Requires `metacall-deploy` feature)_ Cross-language call-site scanning, pod partitioning, dependency resolution from lockfiles, pod-and-mesh manifest generation, and CI fairness checking. See [DEPLOY.md](DEPLOY.md).
+9. Output emission (JSON, YAML under `cli`, or interactive HTML dashboard).
+10. _(Requires `metacall-deploy` feature)_ Post-pass MetaCall call-site scanning (`scan_extractions`), client-call edge projection (`apply_client_calls`), pod partitioning, dependency resolution from lockfiles, pod-and-mesh manifest generation, and CI fairness checking. See [DEPLOY.md](DEPLOY.md).
 
 ## 3. Component boundaries
 
 - **Input layer:** path discovery, filtering, language routing.
 - **Parser layer:** Tree-sitter parser lifecycle and tree ownership.
 - **Extractor layer:** language-specific query packs and capture mapping.
-- **Model layer:** normalized symbol/domain structs.
+- **Model layer:** normalized symbol/domain structs (`LangId`, `Diagnostic`, `Severity`, `Symbol`, `FileExtraction`) with zero internal crate imports.
 - **Graph layer:** directed graph assembly + SCC algorithms. External dependencies (stdlib, third-party packages) that are referenced but not part of the project are represented as `ExternalNode` entries (`graph/node.rs:85`), carrying the raw import path and language. They appear in the graph but have no file-backed symbol data.
 - **Pipeline layer:** full graph analysis orchestration (`pipeline.rs`).
 - **Resolver layer:** cross-file reference resolution via `FlattenedScopeCache` (`graph/resolver.rs`).
-- **Output layer:** serialization and optional adapters.
-- **Interface layer:** CLI + library API (future: C ABI).
-- **Deploy layer** _(feature-gated: `metacall-deploy`)_: Cross-language call-site scanner (`scanner.rs`), pod partitioning via Union-Find over same-language edges (`pod.rs`), cross-language SCC cut detection and oversized-pod rebalancing (`cut.rs`), per-language external dependency resolution from lockfiles and manifests (`dependency.rs`), pod manifest generation (`manifest.rs`), Function Mesh annotation (`mesh.rs`), and CI fairness checking for RPC-converted cut edges (`check.rs`). See [DEPLOY.md](DEPLOY.md).
+- **Output layer:** serialization (`OutputFormat::Yaml` under `cli`), shards (`SHARD_SCHEMA_VERSION = 7`), and optional adapters.
+- **Interface layer** _(default feature: `cli`)_: CLI entry, commands, and diagnostic reporting.
+- **Deploy layer** _(feature-gated: `metacall-deploy`)_: Post-pass call-site scanner (`scanner.rs`), client-call resolution (`client_call.rs`), pod partitioning via Union-Find over same-language edges (`pod.rs`), cross-language SCC cut detection and oversized-pod rebalancing (`cut.rs`), per-language external dependency resolution from lockfiles and manifests (`dependency.rs`), pod manifest generation (`manifest.rs`), Function Mesh annotation (`mesh.rs`), and CI fairness checking for RPC-converted cut edges (`check.rs`). See [DEPLOY.md](DEPLOY.md).
 
 Detailed module layout, data structures, and dependency direction are defined in `STRUCTURE.md`.
 
@@ -61,6 +61,7 @@ Detailed graph contract is defined in `specs/graph-model.md`.
 
 - Parse errors are recoverable when Tree-sitter yields partial trees.
 - Extraction errors are scoped to file/language unit where possible.
+- Library APIs return typed `thiserror` `meta_ast::Error`; the `cli`-gated CLI boundary wraps errors in `anyhow::Result` and downcasts `Error::Config` / `Error::Diagnostics` for exit codes and JSON output.
 - Unresolvable Cross-Language Call Sites (dynamic tag/path arguments) are annotated as low-confidence entries in the Mesh Annotation, not silently dropped.
 - Fatal process-level errors are reserved for invalid configuration or unrecoverable IO/system failures.
 
@@ -69,11 +70,10 @@ Detailed graph contract is defined in `specs/graph-model.md`.
 - Baseline mode: re-parse changed file and recompute the full graph.
 - Optimized mode: apply `InputEdit` + changed range reduction (planned, benchmark-triggered).
 
-**Current status:** Baseline incremental analysis is implemented behind the `watch`
-feature flag (`--features watch`). The `watch` module (`src/watch/mod.rs`) provides:
+**Current status:** Incremental re-analysis (`incremental_reanalyze`, `reanalyze_extractions`, `WatchState`, BLAKE3 `Fingerprint` caching) lives in the core library and is always enabled. The `watch` feature flag (`--features watch`) adds only the OS debounced watcher (`watch::run_watch`, via `notify` + `notify-debouncer-mini`):
 
 - `incremental_reanalyze()` - testable re-analysis step. It reads the filesystem, and it is deterministic for identical input: files are numbered in path order.
-- `run_watch()` - debounced OS-level watcher loop (via `notify` + `notify-debouncer-mini`).
+- `run_watch()` - debounced OS-level watcher loop (feature: `watch`).
 - BLAKE3 cryptographic content-hash fingerprinting (`Fingerprint([u8; 32])`) for change detection.
 - Cached `Arc<FileExtraction>` per file: zero-allocation pointer sharing for unchanged files; graph rebuilt from scratch each tick (graph + SCC rebuild is sub-ms).
 - CLI integration via `meta-ast graph <path> --watch [--watch-debounce <ms>]`.
@@ -94,5 +94,6 @@ The dashboard turns SCC analysis into something you can actually see. Nodes in c
 
 ## 8. Compatibility and integration
 
-- Optional integration layers (`metacall-deploy`, `watch`) are feature-scoped and leave default builds lean. `metacall-deploy` is implemented (see [DEPLOY.md](DEPLOY.md)). C ABI is planned.
+- `default = ["cli"]` enables the `meta-ast` binary, `interface`, `OutputFormat::Yaml`, `anyhow`, `clap`, `webbrowser`, and `tracing-subscriber`; `--no-default-features` keeps library builds lean.
+- Optional integration layers (`metacall-deploy`, `watch`) are feature-scoped. `metacall-deploy` is implemented (see [DEPLOY.md](DEPLOY.md)). C ABI is planned.
 - Discussion and contributions: [Discord](https://discord.gg/VvSZRsBK)

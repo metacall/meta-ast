@@ -421,7 +421,7 @@ pub enum Error {
 }
 ```
 
-Both library APIs and the CLI entry point propagate `Result<T, Error>`.
+Library APIs return `Result<T, Error>`. The CLI boundary (`interface::commands` and `main.rs`, gated behind `cli`) wraps failures in `anyhow::Result<ExitCode>` and downcasts `Error::Config` / `Error::Diagnostics` for exit codes and JSON output.
 
 ### 6.2 Diagnostics
 
@@ -495,7 +495,8 @@ Tree-sitter queries are hardcoded constants in each language pack. If a query fa
 | `webbrowser` | 1.2 | Auto-open HTML dashboard in browser (optional under `cli`) |
 | `clap` | 4.6 | CLI derive API, env, color (optional under `cli`) |
 | `rayon` | 1.12 | Parallel file processing |
-| `thiserror` | 2.0 | Error types across library and CLI |
+| `thiserror` | 2.0 | Typed library error enum (`meta_ast::Error`) |
+| `anyhow` | 1.0 | CLI error context propagation (optional under `cli`) |
 | `dunce` | 1.0 | Cross-platform path canonicalization |
 | `ignore` | 0.4 | Gitignore-aware file walking |
 | `blake3` | 1.8 | Content hashing for extraction caching |
@@ -517,7 +518,7 @@ Tree-sitter queries are hardcoded constants in each language pack. If a query fa
 | Feature | Purpose |
 |---------|---------|
 | `default` | Enables `cli` so bare builds produce the `meta-ast` binary |
-| `cli` | Gates `interface`, `OutputFormat::Yaml`, browser launch, and CLI dependencies (`clap`, `webbrowser`, `tracing-subscriber`, `yaml_serde`) |
+| `cli` | Gates `interface`, `OutputFormat::Yaml`, browser launch, `anyhow`, `clap`, `webbrowser`, `tracing-subscriber`, `yaml_serde` |
 | `metacall-deploy` | Scan extractions for MetaCall sites, apply client-call edges, generate deployment manifests and mesh annotations |
 | `watch` | Debounced file-system watch mode with incremental re-analysis |
 

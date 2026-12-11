@@ -44,15 +44,16 @@ meta-ast deploy <path> --check
 ```
 run_deploy()
   1. pipeline::analyze_graph()        - discovery, extraction, graph assembly, scope resolution,
-                                        client call projection and SCC analysis in one pass
-  2. scan_call_sites()                - MetaCall call-site detection over the extractions
-  3. inject_load_edges()              - load edges into the graph, with path resolution
-  4. orphaned_config_diagnostics()    - configuration files that no call site loads
-  5. partition_graph()                - Union-Find over same-language Import and Reference edges
-  6. detect_cuts()                    - cross-language SCC cuts plus oversized pods
-  7. build_documents()                - file and pod metrics, dependency resolution,
+                                        and SCC analysis
+  2. scanner::scan_extractions()      - parallel MetaCall call-site detection over extractions
+  3. client_call::apply_client_calls()- client invocation resolution and Reference edge injection
+  4. inject_load_edges()              - load edges into the graph, with path resolution
+  5. orphaned_config_diagnostics()    - configuration files that no call site loads
+  6. partition_graph()                - Union-Find over same-language Import and Reference edges
+  7. detect_cuts()                    - cross-language SCC cuts plus oversized pods
+  8. build_documents()                - file and pod metrics, dependency resolution,
                                         pod manifest and mesh annotation
-  8. write_documents()                - atomic writes, or fairness plus manifest diff in --check mode
+  9. write_documents()                - atomic writes, or fairness plus manifest diff in --check mode
 ```
 
 The run returns every diagnostic it collected to the caller, which applies the diagnostic policy
@@ -66,8 +67,8 @@ subdirectory.
 ```
 src/deploy/
 ├── mod.rs          Entry point: run_deploy(), DeployConfig, add_metacall_edge()
-├── scanner.rs      tree-sitter call-site detection, CallSite, CallSiteVariant
-├── client_call.rs  resolve_client_calls(), resolve_script_to_file() - two-phase client invocation resolution
+├── scanner.rs      scan_file(), scan_extractions(), CallSite, CallSiteVariant
+├── client_call.rs  apply_client_calls(), apply_client_calls_to_graph(), resolve_client_call_projections()
 ├── pod.rs          Union-Find partition_into_pods(), PodPartition, InterPodEdge
 ├── cut.rs          find_cross_language_cuts(), find_oversized_pod_cut(), CutEdge
 ├── dependency.rs   one table of lockfile and manifest sources plus one reader per format
