@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use petgraph::graph::NodeIndex;
 
-use crate::error::{Diagnostic, Severity};
 use crate::graph::{CodeGraph, NodeData};
 use crate::model::FileId;
+use crate::model::{Diagnostic, Severity};
 use crate::output::shard::error::ShardError;
 
 /// Suffix of every shard file.

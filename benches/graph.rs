@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use meta_ast::graph::node::{FileNode, SymbolNode};
 use meta_ast::graph::{CodeGraph, EdgeData, EdgeKind, GraphBuilder, NodeData, SccAnalysis};
-use meta_ast::language::LangId;
+use meta_ast::model::LangId;
 use meta_ast::model::{
     LineColumn, SourceRange, Symbol, SymbolId, SymbolKind, Visibility, ids::SnapshotId,
 };

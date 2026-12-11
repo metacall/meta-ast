@@ -20,7 +20,7 @@ use tree_sitter::StreamingIterator;
 pub(crate) type ImportExtraction = (
     Vec<crate::model::UnresolvedImport>,
     Vec<crate::model::UnresolvedReference>,
-    Vec<crate::error::Diagnostic>,
+    Vec<crate::model::Diagnostic>,
 );
 
 pub(crate) fn compile_query_checked(
@@ -35,7 +35,7 @@ pub(crate) fn compile_query_checked(
 /// Borrow a compiled query from a lazily initialized slot.
 pub(crate) fn query_from(
     cached: &Result<tree_sitter::Query, String>,
-    language: crate::language::LangId,
+    language: crate::model::LangId,
 ) -> Result<&tree_sitter::Query, crate::error::Error> {
     cached
         .as_ref()
@@ -98,10 +98,10 @@ pub(crate) fn extract_with_spec<'a>(
     source: &'a [u8],
     spec: &LanguageSpec,
     file_path: &std::path::Path,
-) -> Result<(Vec<RawSymbol<'a>>, Vec<crate::error::Diagnostic>), crate::error::Error> {
+) -> Result<(Vec<RawSymbol<'a>>, Vec<crate::model::Diagnostic>), crate::error::Error> {
     use std::collections::HashMap;
     let mut symbols_map: HashMap<usize, (RawSymbol<'a>, usize)> = HashMap::new();
-    let mut diagnostics: Vec<crate::error::Diagnostic> = Vec::new();
+    let mut diagnostics: Vec<crate::model::Diagnostic> = Vec::new();
     let mut query_cursor = tree_sitter::QueryCursor::new();
     let query = (spec.query_fn)()?;
     let mut matches = query_cursor.matches(query, tree.root_node(), source);
@@ -452,10 +452,10 @@ fn bare_span(source: &[u8], (start, end): (usize, usize)) -> (usize, usize) {
 ///
 /// The range travels as a diagnostic instead of a placeholder string, so a
 /// consumer can point at the defect instead of parsing a sentinel.
-fn undecodable(path: &std::path::Path, range: SourceRange, what: &str) -> crate::error::Diagnostic {
-    crate::error::Diagnostic {
+fn undecodable(path: &std::path::Path, range: SourceRange, what: &str) -> crate::model::Diagnostic {
+    crate::model::Diagnostic {
         path: path.to_path_buf(),
-        severity: crate::error::Severity::Warning,
+        severity: crate::model::Severity::Warning,
         message: format!("{what} is not valid UTF-8"),
         source_range: Some(range),
     }
@@ -576,7 +576,7 @@ pub(crate) fn extract_imports_and_references_with_spec<'a>(
 
     let text =
         |(s, e): (usize, usize)| -> Option<&'a str> { std::str::from_utf8(&source[s..e]).ok() };
-    let mut diagnostics: Vec<crate::error::Diagnostic> = undecodable_captures
+    let mut diagnostics: Vec<crate::model::Diagnostic> = undecodable_captures
         .into_iter()
         .map(|(range, what)| undecodable(file_path, range, what))
         .collect();
@@ -657,7 +657,7 @@ fn reference_accepted(id: super::LangId, name: &str) -> bool {
 mod tests {
     use tree_sitter::Parser;
 
-    use crate::language::LangId;
+    use crate::model::LangId;
 
     use super::{bare_span, clean_docstring, field_text, source_range_from_node};
 

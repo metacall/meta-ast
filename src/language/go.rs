@@ -1,7 +1,7 @@
-use crate::language::LangId;
 use crate::language::import_resolver::simplified_path;
 use crate::language::pack::define_language_pack;
 use crate::language::{DefaultVisibility, DocCommentConfig};
+use crate::model::LangId;
 use crate::model::Visibility;
 use std::path::{Path, PathBuf};
 

@@ -160,7 +160,7 @@ fn unreadable_file_accumulates_diagnostic() {
     assert!(
         diags
             .iter()
-            .any(|d| matches!(d.severity, meta_ast::error::Severity::Error)),
+            .any(|d| matches!(d.severity, meta_ast::model::Severity::Error)),
         "expected an error diagnostic for unreadable file"
     );
     let _ = analysis;

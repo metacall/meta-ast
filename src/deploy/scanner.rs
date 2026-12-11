@@ -4,7 +4,7 @@
 
 use crate::deploy::bindings::{Decl, FileBindings};
 use crate::graph::edge::CONFIDENCE_COMPUTED;
-use crate::language::LangId;
+use crate::model::LangId;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 

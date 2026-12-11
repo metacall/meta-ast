@@ -7,8 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
-use meta_ast::error::Severity;
 use meta_ast::extractor::ExtractOptions;
+use meta_ast::model::Severity;
 use meta_ast::{ExtractionResult, FileExtraction};
 
 fn fixtures(name: &str) -> PathBuf {

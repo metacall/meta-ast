@@ -36,7 +36,7 @@ mod tests {
 
     use super::*;
     use crate::graph::{EdgeKind, GraphBuilder};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{
         FileExtraction, IdGenerator, LineColumn, SnapshotId, SourceRange, Symbol, SymbolId,
         SymbolKind, Visibility,

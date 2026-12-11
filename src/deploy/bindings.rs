@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use tree_sitter::{Node, Tree};
 
-use crate::language::LangId;
+use crate::model::LangId;
 
 /// One name bound in one container.
 #[derive(Debug, Clone, PartialEq, Eq)]

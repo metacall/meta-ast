@@ -196,7 +196,7 @@ mod tests {
     use super::*;
     use crate::graph::edge::EdgeKind;
     use crate::graph::node::{FileNode, SymbolNode};
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::{LineColumn, SourceRange, SymbolId, Visibility, ids::FileId};
 
     fn make_source_range() -> SourceRange {

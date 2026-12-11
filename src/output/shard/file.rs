@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use petgraph::visit::EdgeRef;
 use serde::{Deserialize, Serialize};
 
-use crate::error::Diagnostic;
 use crate::graph::CodeGraph;
-use crate::language::LangId;
+use crate::model::Diagnostic;
+use crate::model::LangId;
 use crate::model::{
     FileExtraction, IdGenerator, SourceRange, Symbol, SymbolId, SymbolKind, UnresolvedImport,
     UnresolvedReference, Visibility,

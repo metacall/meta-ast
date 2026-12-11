@@ -15,10 +15,10 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::cache::{ExtractionCache, Fingerprint};
-use crate::error::{Diagnostic, Severity};
 use crate::extractor::{self, ExtractOptions, ExtractionIdGenerators, InMemorySource};
 use crate::input;
-use crate::language::LangId;
+use crate::model::LangId;
+use crate::model::{Diagnostic, Severity};
 use crate::model::{FileExtraction, SnapshotId};
 use crate::pipeline::GraphAnalysis;
 

@@ -19,7 +19,7 @@ fn run_pipeline(
 ) -> (
     meta_ast::graph::CodeGraph,
     meta_ast::graph::SccAnalysis,
-    Vec<meta_ast::error::Diagnostic>,
+    Vec<meta_ast::model::Diagnostic>,
 ) {
     let (analysis, diags) =
         meta_ast::pipeline::analyze_graph(root, meta_ast::model::SnapshotId::new(1).unwrap(), None)
@@ -34,7 +34,7 @@ fn end_to_end_python_project() {
     assert!(!files.is_empty(), "should find Python fixture files");
 
     for (_, lang) in &files {
-        assert_eq!(*lang, meta_ast::language::LangId::Python);
+        assert_eq!(*lang, meta_ast::model::LangId::Python);
     }
 
     let result = meta_ast::extractor::extract(&files);
@@ -46,7 +46,7 @@ fn end_to_end_python_project() {
 
     for symbol in &symbols {
         assert!(!symbol.name.is_empty());
-        assert_eq!(symbol.language, meta_ast::language::LangId::Python);
+        assert_eq!(symbol.language, meta_ast::model::LangId::Python);
     }
 
     let json = meta_ast::output::inspect::serialize_inspect(
@@ -167,7 +167,7 @@ fn imports_extracted_for_python_files() {
     let py_files: Vec<_> = result
         .files
         .iter()
-        .filter(|f| f.lang == meta_ast::language::LangId::Python)
+        .filter(|f| f.lang == meta_ast::model::LangId::Python)
         .collect();
     assert!(!py_files.is_empty(), "should have Python files");
 
@@ -220,7 +220,7 @@ fn cross_file_reference_rust_crate() {
         };
         for import in &file.imports {
             if let Some(dir) = file.path.parent() {
-                let resolver = file.lang.spec().import_path_resolver;
+                let resolver = meta_ast::language::spec_for(file.lang).import_path_resolver;
                 if let Some(target) = resolver(&import.import_specifier, dir, root) {
                     builder.add_import(source_fid, target);
                 }
@@ -308,7 +308,7 @@ fn cross_file_reference_typescript() {
         };
         for import in &file.imports {
             if let Some(dir) = file.path.parent() {
-                let resolver = file.lang.spec().import_path_resolver;
+                let resolver = meta_ast::language::spec_for(file.lang).import_path_resolver;
                 if let Some(target) = resolver(&import.import_specifier, dir, root) {
                     builder.add_import(source_fid, target);
                 }
@@ -428,7 +428,7 @@ fn edge_circular_does_not_infinite_loop() {
         };
         for import in &file.imports {
             if let Some(dir) = file.path.parent() {
-                let resolver = file.lang.spec().import_path_resolver;
+                let resolver = meta_ast::language::spec_for(file.lang).import_path_resolver;
                 if let Some(target) = resolver(&import.import_specifier, dir, root) {
                     builder.add_import(source_fid, target);
                 }
@@ -444,7 +444,7 @@ fn edge_circular_does_not_infinite_loop() {
         .filter_map(|f| Some((path_map.get(&f.path)?.to_owned(), f.lang)))
         .collect();
     let file_paths: HashMap<_, _> = path_map.iter().map(|(k, v)| (*v, k.clone())).collect();
-    let mut diagnostics: Vec<meta_ast::error::Diagnostic> = Vec::new();
+    let mut diagnostics: Vec<meta_ast::model::Diagnostic> = Vec::new();
 
     // Should complete without panic (cycle handled by visited set)
     let ctx = meta_ast::graph::resolver::ResolutionContext {
@@ -521,7 +521,7 @@ fn edge_transitive_resolution() {
         };
         for import in &file.imports {
             if let Some(dir) = file.path.parent() {
-                let resolver = file.lang.spec().import_path_resolver;
+                let resolver = meta_ast::language::spec_for(file.lang).import_path_resolver;
                 if let Some(target) = resolver(&import.import_specifier, dir, root) {
                     builder.add_import(source_fid, target);
                 }
@@ -641,7 +641,7 @@ fn edge_unresolved_ref_creates_no_edges() {
         .filter_map(|f| Some((path_map.get(&f.path)?.to_owned(), f.lang)))
         .collect();
     let file_paths: HashMap<_, _> = path_map.iter().map(|(k, v)| (*v, k.clone())).collect();
-    let mut diagnostics: Vec<meta_ast::error::Diagnostic> = Vec::new();
+    let mut diagnostics: Vec<meta_ast::model::Diagnostic> = Vec::new();
     let ctx = meta_ast::graph::resolver::ResolutionContext {
         symbol_index,
         import_adjacency,
@@ -848,7 +848,7 @@ fn analyze_graph_rust_member_chain_captures_base_reference() {
     std::fs::write(tmp.join("main.rs"), "fn test() { obj.method(); }\n").unwrap();
 
     let result =
-        meta_ast::extractor::extract(&[(tmp.join("main.rs"), meta_ast::language::LangId::Rust)]);
+        meta_ast::extractor::extract(&[(tmp.join("main.rs"), meta_ast::model::LangId::Rust)]);
     assert_eq!(result.files.len(), 1);
     let ref_names: Vec<&str> = result.files[0]
         .references
@@ -935,7 +935,7 @@ fn extract_python_multiline_import() {
     .unwrap();
 
     let result =
-        meta_ast::extractor::extract(&[(tmp.join("main.py"), meta_ast::language::LangId::Python)]);
+        meta_ast::extractor::extract(&[(tmp.join("main.py"), meta_ast::model::LangId::Python)]);
     assert_eq!(result.files.len(), 1);
     let imports = &result.files[0].imports;
     assert_eq!(imports.len(), 2);
@@ -958,7 +958,7 @@ fn extract_js_multiline_import() {
 
     let result = meta_ast::extractor::extract(&[(
         tmp.join("index.js"),
-        meta_ast::language::LangId::JavaScript,
+        meta_ast::model::LangId::JavaScript,
     )]);
     assert_eq!(result.files.len(), 1);
     let imports = &result.files[0].imports;
@@ -986,7 +986,7 @@ fn extract_rust_multiline_use() {
     .unwrap();
 
     let result =
-        meta_ast::extractor::extract(&[(tmp.join("main.rs"), meta_ast::language::LangId::Rust)]);
+        meta_ast::extractor::extract(&[(tmp.join("main.rs"), meta_ast::model::LangId::Rust)]);
     assert_eq!(result.files.len(), 1);
     let imports = &result.files[0].imports;
     assert!(!imports.is_empty(), "should have imports");
@@ -1087,10 +1087,8 @@ fn analyze_graph_js_member_chain_captures_base_reference() {
 
     std::fs::write(tmp.join("test.js"), "function test() { obj.method(); }\n").unwrap();
 
-    let result = meta_ast::extractor::extract(&[(
-        tmp.join("test.js"),
-        meta_ast::language::LangId::JavaScript,
-    )]);
+    let result =
+        meta_ast::extractor::extract(&[(tmp.join("test.js"), meta_ast::model::LangId::JavaScript)]);
     assert_eq!(result.files.len(), 1);
     let ref_names: Vec<&str> = result.files[0]
         .references
@@ -1112,10 +1110,8 @@ fn analyze_graph_ts_member_chain_captures_base_reference() {
 
     std::fs::write(tmp.join("test.ts"), "function test() { obj.method(); }\n").unwrap();
 
-    let result = meta_ast::extractor::extract(&[(
-        tmp.join("test.ts"),
-        meta_ast::language::LangId::TypeScript,
-    )]);
+    let result =
+        meta_ast::extractor::extract(&[(tmp.join("test.ts"), meta_ast::model::LangId::TypeScript)]);
     assert_eq!(result.files.len(), 1);
     let ref_names: Vec<&str> = result.files[0]
         .references
@@ -1142,7 +1138,7 @@ fn analyze_graph_go_member_chain_captures_base_reference() {
     .unwrap();
 
     let result =
-        meta_ast::extractor::extract(&[(tmp.join("main.go"), meta_ast::language::LangId::Go)]);
+        meta_ast::extractor::extract(&[(tmp.join("main.go"), meta_ast::model::LangId::Go)]);
     assert_eq!(result.files.len(), 1);
     let ref_names: Vec<&str> = result.files[0]
         .references
@@ -1164,8 +1160,7 @@ fn analyze_graph_c_member_chain_captures_base_reference() {
 
     std::fs::write(tmp.join("main.c"), "void test() { obj.method(); }\n").unwrap();
 
-    let result =
-        meta_ast::extractor::extract(&[(tmp.join("main.c"), meta_ast::language::LangId::C)]);
+    let result = meta_ast::extractor::extract(&[(tmp.join("main.c"), meta_ast::model::LangId::C)]);
     assert_eq!(result.files.len(), 1);
     let ref_names: Vec<&str> = result.files[0]
         .references
@@ -1188,7 +1183,7 @@ fn analyze_graph_cpp_member_chain_captures_base_reference() {
     std::fs::write(tmp.join("main.cpp"), "void test() { obj.method(); }\n").unwrap();
 
     let result =
-        meta_ast::extractor::extract(&[(tmp.join("main.cpp"), meta_ast::language::LangId::Cpp)]);
+        meta_ast::extractor::extract(&[(tmp.join("main.cpp"), meta_ast::model::LangId::Cpp)]);
     assert_eq!(result.files.len(), 1);
     let ref_names: Vec<&str> = result.files[0]
         .references

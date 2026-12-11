@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use crate::language::LangId;
+use crate::model::LangId;
 use crate::model::{FileId, SnapshotId, SourceRange, SymbolId, SymbolKind, Visibility};
 
 /// Unified node data enum for the dependency graph.

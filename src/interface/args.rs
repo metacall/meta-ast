@@ -115,10 +115,10 @@ fn parse_format(s: &str) -> Result<crate::output::OutputFormat, String> {
     }
 }
 
-fn parse_language(s: &str) -> Result<crate::language::LangId, String> {
+fn parse_language(s: &str) -> Result<crate::model::LangId, String> {
     let normalized = s.to_lowercase();
-    crate::language::LangId::from_str(&normalized).map_err(|_| {
-        let all = crate::language::LangId::all();
+    crate::model::LangId::from_str(&normalized).map_err(|_| {
+        let all = crate::model::LangId::all();
         let names: Vec<_> = all.iter().map(|l| l.as_ref()).collect();
         format!(
             "invalid language '{s}': expected one of {}",
@@ -139,7 +139,7 @@ pub struct InspectArgs {
 
     /// Only analyze files detected as this language
     #[arg(short, long, value_name = "LANG", value_parser = parse_language)]
-    pub language: Option<crate::language::LangId>,
+    pub language: Option<crate::model::LangId>,
 
     /// Output format for the extracted symbols
     #[arg(
@@ -172,7 +172,7 @@ pub struct GraphArgs {
 
     /// Only analyze files detected as this language
     #[arg(short, long, value_name = "LANG", value_parser = parse_language)]
-    pub language: Option<crate::language::LangId>,
+    pub language: Option<crate::model::LangId>,
 
     /// Output serialization format for the graph structure
     #[arg(
@@ -284,32 +284,26 @@ mod tests {
 
     #[test]
     fn parse_language_valid_lowercase() {
-        assert_eq!(
-            parse_language("python"),
-            Ok(crate::language::LangId::Python)
-        );
+        assert_eq!(parse_language("python"), Ok(crate::model::LangId::Python));
         assert_eq!(
             parse_language("typescript"),
-            Ok(crate::language::LangId::TypeScript)
+            Ok(crate::model::LangId::TypeScript)
         );
     }
 
     #[test]
     fn parse_language_case_insensitive() {
-        assert_eq!(
-            parse_language("Python"),
-            Ok(crate::language::LangId::Python)
-        );
+        assert_eq!(parse_language("Python"), Ok(crate::model::LangId::Python));
         assert_eq!(
             parse_language("TYPESCRIPT"),
-            Ok(crate::language::LangId::TypeScript)
+            Ok(crate::model::LangId::TypeScript)
         );
     }
 
     #[test]
     fn parse_language_invalid_returns_all_names() {
         let err = parse_language("pytho").unwrap_err();
-        for id in crate::language::LangId::all() {
+        for id in crate::model::LangId::all() {
             let name: &str = id.as_ref();
             assert!(
                 err.contains(name),

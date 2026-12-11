@@ -1,6 +1,6 @@
 use crate::language::DefaultVisibility;
-use crate::language::LangId;
 use crate::language::pack::define_language_pack;
+use crate::model::LangId;
 use std::path::{Path, PathBuf};
 
 fn resolve_python_import(raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {

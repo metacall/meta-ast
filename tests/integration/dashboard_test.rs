@@ -1,6 +1,6 @@
 use meta_ast::graph::builder::GraphBuilder;
 use meta_ast::graph::scc::SccAnalysis;
-use meta_ast::language::LangId;
+use meta_ast::model::LangId;
 use meta_ast::model::{
     LineColumn, SnapshotId, SourceRange, Symbol, SymbolId, SymbolKind, Visibility,
 };

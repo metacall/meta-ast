@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use crate::deploy::scanner::CallSite;
-use crate::error::{Diagnostic, Severity};
+use crate::model::{Diagnostic, Severity};
 
 #[derive(Debug, Clone)]
 pub(crate) struct LoadConfiguration {
@@ -394,7 +394,7 @@ mod tests {
 
     fn config_site(source_file: PathBuf, script: &str) -> CallSite {
         use crate::deploy::scanner::CallSiteVariant;
-        use crate::language::LangId;
+        use crate::model::LangId;
         CallSite {
             source_file,
             caller_lang: LangId::Python,
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn missing_script_skips_silently() {
         use crate::deploy::scanner::CallSiteVariant;
-        use crate::language::LangId;
+        use crate::model::LangId;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let site = CallSite {

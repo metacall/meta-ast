@@ -1,9 +1,9 @@
 use crate::language::DefaultVisibility;
-use crate::language::LangId;
 use crate::language::pack::define_language_pack;
 use crate::language::typescript::{
     TS_FAMILY_IMPORT_QUERY, TS_FAMILY_QUERY, TS_FAMILY_REFERENCE_QUERY,
 };
+use crate::model::LangId;
 use crate::model::Visibility;
 use std::path::{Path, PathBuf};
 
@@ -77,7 +77,7 @@ define_language_pack!(
 
             #[test]
             fn tsx_bare_import_is_a_miss() {
-                use crate::language::LangId;
+                use crate::model::LangId;
                 let spec = crate::language::spec_for(LangId::Tsx);
                 let out = (spec.import_path_resolver)(
                     "react",
@@ -102,7 +102,7 @@ define_language_pack!(
 
             #[test]
             fn tsx_relative_miss_is_none_and_hit_resolves() {
-                use crate::language::LangId;
+                use crate::model::LangId;
                 let project = tempfile::tempdir().unwrap();
                 let root = project.path();
                 let spec = crate::language::spec_for(LangId::Tsx);
@@ -130,7 +130,7 @@ define_language_pack!(
 
             #[test]
             fn tsx_dotted_basename_resolves() {
-                use crate::language::LangId;
+                use crate::model::LangId;
                 let project = tempfile::tempdir().unwrap();
                 let root = project.path();
                 std::fs::write(root.join("comp.test.tsx"), "export const x = 1;\n").unwrap();

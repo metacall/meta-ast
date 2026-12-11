@@ -18,7 +18,7 @@ use crate::graph::edge::{
     CONFIDENCE_CROSS_LANGUAGE, CONFIDENCE_OWN_OR_DIRECT, EdgeData, EdgeKind, clamp_finite,
 };
 use crate::graph::node::{ExternalNode, FileNode, NodeData, SymbolNode};
-use crate::language::LangId;
+use crate::model::LangId;
 use crate::model::{FileId, IdGenerator, SnapshotId, Symbol, SymbolId};
 
 /// Builder for incremental graph construction from extraction results.
@@ -280,7 +280,7 @@ impl GraphBuilder {
         extractions: &[F],
         root: &std::path::Path,
         snapshot_id: crate::model::SnapshotId,
-        diagnostics: &mut Vec<crate::error::Diagnostic>,
+        diagnostics: &mut Vec<crate::model::Diagnostic>,
     ) -> (CodeGraph, crate::graph::SccAnalysis)
     where
         F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
@@ -295,7 +295,7 @@ impl GraphBuilder {
         extractions: &[F],
         root: &std::path::Path,
         snapshot_id: crate::model::SnapshotId,
-        diagnostics: &mut Vec<crate::error::Diagnostic>,
+        diagnostics: &mut Vec<crate::model::Diagnostic>,
     ) -> (
         CodeGraph,
         crate::graph::SccAnalysis,
@@ -320,7 +320,7 @@ impl GraphBuilder {
         extractions: &[F],
         root: &std::path::Path,
         snapshot_id: crate::model::SnapshotId,
-        diagnostics: &mut Vec<crate::error::Diagnostic>,
+        diagnostics: &mut Vec<crate::model::Diagnostic>,
     ) -> AnalysisParts
     where
         F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
@@ -406,7 +406,7 @@ where
 fn register_symbols<F>(
     builder: &mut GraphBuilder,
     extractions: &[F],
-    diagnostics: &mut Vec<crate::error::Diagnostic>,
+    diagnostics: &mut Vec<crate::model::Diagnostic>,
 ) where
     F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
 {
@@ -414,9 +414,9 @@ fn register_symbols<F>(
         let file = file.borrow();
         for symbol in &file.symbols {
             if let Err(error) = builder.add_symbol(symbol) {
-                diagnostics.push(crate::error::Diagnostic {
+                diagnostics.push(crate::model::Diagnostic {
                     path: file.path.clone(),
-                    severity: crate::error::Severity::Warning,
+                    severity: crate::model::Severity::Warning,
                     message: format!("failed to add symbol to graph: {error}"),
                     source_range: None,
                 });
@@ -455,7 +455,7 @@ fn resolve_imports<F>(
     extractions: &[F],
     root: &std::path::Path,
     path_to_file_id: &HashMap<std::path::PathBuf, crate::model::FileId>,
-    diagnostics: &mut Vec<crate::error::Diagnostic>,
+    diagnostics: &mut Vec<crate::model::Diagnostic>,
 ) -> Vec<(
     crate::model::FileId,
     crate::model::FileId,
@@ -493,9 +493,9 @@ where
                     }
                 }
                 None if is_relative_specifier(&specifier) => {
-                    diagnostics.push(crate::error::Diagnostic {
+                    diagnostics.push(crate::model::Diagnostic {
                         path: file.path.clone(),
-                        severity: crate::error::Severity::Warning,
+                        severity: crate::model::Severity::Warning,
                         message: format!("unresolved relative import: {specifier}"),
                         source_range: Some(import.range.clone()),
                     });
@@ -521,7 +521,7 @@ fn resolve_references<F>(
         crate::model::FileId,
         crate::graph::resolver::ImportBinding,
     )>,
-    diagnostics: &mut Vec<crate::error::Diagnostic>,
+    diagnostics: &mut Vec<crate::model::Diagnostic>,
 ) -> (
     crate::graph::resolver::FlattenedScopeCache,
     Vec<crate::graph::resolver::ResolvedReference>,
@@ -561,7 +561,7 @@ fn inject_client_call_edges<F>(
     graph: &mut CodeGraph,
     extractions: &[F],
     root: &std::path::Path,
-    diagnostics: &mut Vec<crate::error::Diagnostic>,
+    diagnostics: &mut Vec<crate::model::Diagnostic>,
 ) -> Vec<crate::deploy::client_call::ResolvedClientCall>
 where
     F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
@@ -598,10 +598,10 @@ where
 /// Python spells a bare relative import (`from . import x`) as a package plus
 /// a name, so the name joins the module path before resolution.
 fn import_specifier_for<'a>(
-    lang: crate::language::LangId,
+    lang: crate::model::LangId,
     import: &'a crate::model::UnresolvedImport,
 ) -> std::borrow::Cow<'a, str> {
-    if lang == crate::language::LangId::Python {
+    if lang == crate::model::LangId::Python {
         crate::language::python::normalize_relative_specifier(
             &import.import_specifier,
             import.symbol.as_deref(),
@@ -619,8 +619,9 @@ fn is_relative_specifier(specifier: &str) -> bool {
 }
 
 /// Node name for an unresolved non-relative import (ADR 0003).
-fn external_name(lang: crate::language::LangId, specifier: &str) -> String {
-    use crate::language::{LangId, import_resolver};
+fn external_name(lang: crate::model::LangId, specifier: &str) -> String {
+    use crate::language::import_resolver;
+    use crate::model::LangId;
     let name = match lang {
         LangId::C | LangId::Cpp => import_resolver::strip_c_family_quotes(specifier),
         _ => import_resolver::strip_import_quotes(specifier),

@@ -383,13 +383,13 @@ impl NodeResolver {
 }
 
 /// Construct an `ImportResolver` for the given language.
-pub fn make_resolver(lang: crate::language::LangId) -> ImportResolver {
-    let f = lang.spec().import_path_resolver;
+pub fn make_resolver(lang: crate::model::LangId) -> ImportResolver {
+    let f = crate::language::spec_for(lang).import_path_resolver;
     match lang {
-        crate::language::LangId::Python => ImportResolver::Python(PythonResolver::new(f)),
-        crate::language::LangId::Go => ImportResolver::Go(GoModResolver::new(f)),
-        crate::language::LangId::JavaScript => ImportResolver::Node(NodeResolver::new(f, JS_EXTS)),
-        crate::language::LangId::TypeScript | crate::language::LangId::Tsx => {
+        crate::model::LangId::Python => ImportResolver::Python(PythonResolver::new(f)),
+        crate::model::LangId::Go => ImportResolver::Go(GoModResolver::new(f)),
+        crate::model::LangId::JavaScript => ImportResolver::Node(NodeResolver::new(f, JS_EXTS)),
+        crate::model::LangId::TypeScript | crate::model::LangId::Tsx => {
             ImportResolver::Node(NodeResolver::new(f, TS_EXTS))
         }
         _ => ImportResolver::Stateless(StatelessResolver::new(f)),
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn make_resolver_returns_working_resolver_for_python() {
-        use crate::language::LangId;
+        use crate::model::LangId;
         let resolver = make_resolver(LangId::Python);
         // Python should resolve "b" from /proj/a/ to /proj/a/b.py
         let result = resolver.resolve("b", Path::new("/proj/a"), Path::new("/proj"));
@@ -507,7 +507,7 @@ mod tests {
     }
 
     fn resolved(
-        lang: crate::language::LangId,
+        lang: crate::model::LangId,
         raw: &str,
         source_dir: &Path,
         root: &Path,
@@ -522,7 +522,7 @@ mod tests {
         touch(&root.join("util.py"));
         touch(&pkg.join("util.py"));
 
-        let out = resolved(crate::language::LangId::Python, "..util", &pkg, &root);
+        let out = resolved(crate::model::LangId::Python, "..util", &pkg, &root);
         assert_eq!(out, Some(root.join("util.py")));
     }
 
@@ -532,7 +532,7 @@ mod tests {
         let pkg = root.join("pkg");
         touch(&pkg.join("__init__.py"));
 
-        let out = resolved(crate::language::LangId::Python, "requests", &pkg, &root);
+        let out = resolved(crate::model::LangId::Python, "requests", &pkg, &root);
         assert_eq!(out, None);
     }
 
@@ -542,7 +542,7 @@ mod tests {
         let pkg = root.join("pkg");
         touch(&pkg.join("util.py"));
 
-        let out = resolved(crate::language::LangId::Python, ".util", &pkg, &root);
+        let out = resolved(crate::model::LangId::Python, ".util", &pkg, &root);
         assert_eq!(out, Some(pkg.join("util.py")));
     }
 
@@ -551,14 +551,14 @@ mod tests {
         let root = scratch("py_dotted");
         touch(&root.join("svc/api.py"));
 
-        let out = resolved(crate::language::LangId::Python, "svc.api", &root, &root);
+        let out = resolved(crate::model::LangId::Python, "svc.api", &root, &root);
         assert_eq!(out, Some(root.join("svc/api.py")));
     }
 
     #[test]
     fn go_relative_import_is_rejected() {
         let root = scratch("go_relative");
-        let out = resolved(crate::language::LangId::Go, "\"./util\"", &root, &root);
+        let out = resolved(crate::model::LangId::Go, "\"./util\"", &root, &root);
         assert_eq!(out, None);
     }
 
@@ -567,12 +567,7 @@ mod tests {
         let root = scratch("go_prefix");
         std::fs::write(root.join("go.mod"), "module myproject\n").unwrap();
 
-        let out = resolved(
-            crate::language::LangId::Go,
-            "\"myproject2/pkg\"",
-            &root,
-            &root,
-        );
+        let out = resolved(crate::model::LangId::Go, "\"myproject2/pkg\"", &root, &root);
         assert_eq!(out, None);
     }
 
@@ -583,7 +578,7 @@ mod tests {
         touch(&root.join("internal/util.go"));
 
         let out = resolved(
-            crate::language::LangId::Go,
+            crate::model::LangId::Go,
             "\"myproject/internal/util\"",
             &root,
             &root,
@@ -597,7 +592,7 @@ mod tests {
         let src = root.join("src");
         std::fs::create_dir_all(&src).unwrap();
 
-        let out = resolved(crate::language::LangId::C, "<stdio.h>", &src, &root);
+        let out = resolved(crate::model::LangId::C, "<stdio.h>", &src, &root);
         assert_eq!(out, None);
     }
 
@@ -607,7 +602,7 @@ mod tests {
         let src = root.join("src");
         std::fs::create_dir_all(&src).unwrap();
 
-        let out = resolved(crate::language::LangId::C, "\"missing.h\"", &src, &root);
+        let out = resolved(crate::model::LangId::C, "\"missing.h\"", &src, &root);
         assert_eq!(out, None);
     }
 
@@ -617,7 +612,7 @@ mod tests {
         let src = root.join("src");
         touch(&src.join("local.h"));
 
-        let out = resolved(crate::language::LangId::C, "\"local.h\"", &src, &root);
+        let out = resolved(crate::model::LangId::C, "\"local.h\"", &src, &root);
         assert_eq!(out, Some(src.join("local.h")));
     }
 
@@ -627,12 +622,7 @@ mod tests {
         let src = root.join("src");
         touch(&src.join("a/b.rs"));
 
-        let out = resolved(
-            crate::language::LangId::Rust,
-            "\"crate::a::b\"",
-            &src,
-            &root,
-        );
+        let out = resolved(crate::model::LangId::Rust, "\"crate::a::b\"", &src, &root);
         assert_eq!(out, Some(src.join("a/b.rs")));
     }
 
@@ -642,7 +632,7 @@ mod tests {
         let src = root.join("src");
         touch(&src.join("here.rs"));
 
-        let out = resolved(crate::language::LangId::Rust, "\"self::here\"", &src, &root);
+        let out = resolved(crate::model::LangId::Rust, "\"self::here\"", &src, &root);
         assert_eq!(out, Some(src.join("here.rs")));
     }
 
@@ -668,7 +658,7 @@ mod tests {
         std::fs::write(temp_dir.join("sub.go"), "").unwrap();
         std::fs::write(temp_dir.join("other.go"), "").unwrap();
 
-        let resolver = make_resolver(crate::language::LangId::Go);
+        let resolver = make_resolver(crate::model::LangId::Go);
 
         // First resolve: should succeed and read from disk
         let res1 = resolver.resolve("myproject/sub", &temp_dir, &temp_dir);
@@ -696,7 +686,7 @@ mod tests {
         let init_py = pkg_dir.join("__init__.py");
         std::fs::write(&init_py, "").unwrap();
 
-        let resolver = make_resolver(crate::language::LangId::Python);
+        let resolver = make_resolver(crate::model::LangId::Python);
 
         // First resolve: resolves to my_package/__init__.py
         let res1 = resolver.resolve("my_package", &temp_dir, &temp_dir);
@@ -722,7 +712,7 @@ mod tests {
         let ts_file = temp_dir.join("my_file.ts");
         std::fs::write(&ts_file, "").unwrap();
 
-        let resolver = make_resolver(crate::language::LangId::TypeScript);
+        let resolver = make_resolver(crate::model::LangId::TypeScript);
 
         // First resolve: resolves to my_file.ts
         let res1 = resolver.resolve("./my_file", &temp_dir, &temp_dir);
@@ -829,8 +819,8 @@ mod tests {
     fn node_resolver_relative_miss_is_none() {
         let root = scratch("node_relative_miss");
         for lang in [
-            crate::language::LangId::JavaScript,
-            crate::language::LangId::TypeScript,
+            crate::model::LangId::JavaScript,
+            crate::model::LangId::TypeScript,
         ] {
             assert_eq!(
                 resolved(lang, "./does-not-exist", &root, &root),
@@ -872,11 +862,11 @@ mod tests {
         touch(&root.join("pkg/index.ts"));
 
         assert_eq!(
-            resolved(crate::language::LangId::JavaScript, "./lib", &root, &root),
+            resolved(crate::model::LangId::JavaScript, "./lib", &root, &root),
             Some(root.join("lib/index.js"))
         );
         assert_eq!(
-            resolved(crate::language::LangId::TypeScript, "./pkg", &root, &root),
+            resolved(crate::model::LangId::TypeScript, "./pkg", &root, &root),
             Some(root.join("pkg/index.ts"))
         );
     }
@@ -903,7 +893,7 @@ mod tests {
 
         assert_eq!(
             resolved(
-                crate::language::LangId::JavaScript,
+                crate::model::LangId::JavaScript,
                 "./util.test",
                 &root,
                 &root
@@ -912,7 +902,7 @@ mod tests {
             "the dotted basename wins over the extension swap"
         );
         assert_eq!(
-            resolved(crate::language::LangId::JavaScript, "./util", &root, &root),
+            resolved(crate::model::LangId::JavaScript, "./util", &root, &root),
             Some(root.join("util.js"))
         );
     }
@@ -924,7 +914,7 @@ mod tests {
 
         assert_eq!(
             resolved(
-                crate::language::LangId::Go,
+                crate::model::LangId::Go,
                 "\"example.com/m/sub\"",
                 &root,
                 &root
@@ -936,7 +926,7 @@ mod tests {
         touch(&root.join("sub.go"));
         assert_eq!(
             resolved(
-                crate::language::LangId::Go,
+                crate::model::LangId::Go,
                 "\"example.com/m/sub\"",
                 &root,
                 &root
@@ -952,14 +942,14 @@ mod tests {
         std::fs::create_dir_all(&pkg).unwrap();
 
         assert_eq!(
-            resolved(crate::language::LangId::Python, ".", &pkg, &root),
+            resolved(crate::model::LangId::Python, ".", &pkg, &root),
             None,
             "a namespace package without __init__.py is a miss"
         );
 
         touch(&pkg.join("__init__.py"));
         assert_eq!(
-            resolved(crate::language::LangId::Python, ".", &pkg, &root),
+            resolved(crate::model::LangId::Python, ".", &pkg, &root),
             Some(pkg.join("__init__.py"))
         );
     }
@@ -1019,7 +1009,7 @@ mod tests {
 
     #[test]
     fn ts_family_maps_javascript_specifiers_to_typescript_sources() {
-        use crate::language::LangId;
+        use crate::model::LangId;
 
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
@@ -1062,7 +1052,7 @@ mod tests {
 
     #[test]
     fn javascript_specifier_prefers_the_source_only_for_typescript_importers() {
-        use crate::language::LangId;
+        use crate::model::LangId;
 
         let project = tempfile::tempdir().unwrap();
         let root = project.path();

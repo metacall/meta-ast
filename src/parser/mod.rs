@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use tree_sitter::Parser;
 
 use crate::error::Error;
-use crate::language::LangId;
+use crate::model::LangId;
 
 thread_local! {
     static PARSERS: RefCell<[Option<Parser>; LangId::COUNT]> = const { RefCell::new([const { None }; LangId::COUNT]) };
@@ -132,7 +132,7 @@ pub fn tree_metrics(tree: &tree_sitter::Tree, source: &[u8]) -> TreeMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language::LangId;
+    use crate::model::LangId;
 
     #[test]
     fn parse_tree_valid_python() {

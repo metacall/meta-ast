@@ -1,4 +1,4 @@
-use crate::language::LangId;
+use crate::model::LangId;
 
 /// Canonical MetaCall loader tag for a language.
 ///

@@ -13,8 +13,8 @@ use std::path::Path;
 use crate::deploy::pod::{Pod, PodPartition, node_to_file_id};
 use crate::graph::scc::SccAnalysis;
 use crate::graph::{CodeGraph, NodeData};
-use crate::language::LangId;
 use crate::model::FileId;
+use crate::model::LangId;
 
 /// Reason the edge was selected for cutting.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -257,7 +257,7 @@ mod tests {
     use crate::graph::edge::EdgeKind;
     use crate::graph::node::{FileNode, NodeData};
     use crate::graph::scc::SccAnalysis;
-    use crate::language::LangId;
+    use crate::model::LangId;
     use crate::model::ids::{FileId, SnapshotId};
     use petgraph::graph::NodeIndex;
     use std::collections::HashMap;

@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 
 use crate::cache::Fingerprint;
-use crate::error::{Diagnostic, Severity};
-use crate::language::LangId;
+use crate::model::LangId;
+use crate::model::{Diagnostic, Severity};
 use crate::model::{IdGenerator, Symbol, SymbolId};
 use crate::parser;
 

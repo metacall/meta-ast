@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use meta_ast::error::Severity;
 use meta_ast::extractor::extract;
 use meta_ast::graph::{CodeGraph, GraphBuilder, NodeData, edge::EdgeKind};
 use meta_ast::input::{discover_files, portable_path};
+use meta_ast::model::Severity;
 use meta_ast::model::SnapshotId;
 
 fn project(name: &str) -> PathBuf {

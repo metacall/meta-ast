@@ -1,6 +1,6 @@
-use crate::language::LangId;
 use crate::language::pack::define_language_pack;
 use crate::language::{C_LIKE_DOC_COMMENT, DefaultVisibility};
+use crate::model::LangId;
 use std::path::{Path, PathBuf};
 
 fn resolve_c_import(raw: &str, source_dir: &Path, _project_root: &Path) -> Option<PathBuf> {
