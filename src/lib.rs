@@ -1,18 +1,19 @@
 //! Polyglot static analysis: symbol extraction and cross-language dependency
 //! graphs from nine source languages, with optional MetaCall deployment
 //! manifests.
-pub mod cache;
+pub(crate) mod cache;
 pub mod error;
 pub mod extractor;
 pub mod graph;
 pub mod input;
+#[cfg(feature = "cli")]
 pub mod interface;
 pub mod language;
 pub mod model;
 pub mod output;
-pub mod parser;
+pub(crate) mod parser;
 pub mod pipeline;
-pub mod reanalyze;
+pub(crate) mod reanalyze;
 
 #[cfg(feature = "watch")]
 pub mod watch;

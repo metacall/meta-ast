@@ -81,6 +81,7 @@ fn sync_directory(_directory: &Path) {}
 #[non_exhaustive]
 pub enum OutputFormat {
     Json,
+    #[cfg(feature = "cli")]
     Yaml,
 }
 
@@ -89,6 +90,7 @@ impl OutputFormat {
     pub fn serialize<T: Serialize>(&self, value: &T) -> Result<String, crate::Error> {
         match self {
             Self::Json => Ok(serde_json::to_string_pretty(value)?),
+            #[cfg(feature = "cli")]
             Self::Yaml => Ok(yaml_serde::to_string(value)?),
         }
     }
@@ -97,6 +99,7 @@ impl OutputFormat {
     pub fn extension(&self) -> &'static str {
         match self {
             Self::Json => "json",
+            #[cfg(feature = "cli")]
             Self::Yaml => "yaml",
         }
     }

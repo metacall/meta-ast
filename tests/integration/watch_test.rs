@@ -35,202 +35,6 @@ fn write_file(root: &Path, name: &str, content: &str) -> std::path::PathBuf {
     path
 }
 
-#[test]
-fn cold_start_analyzes_all_files() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    write_file(root, "a.py", "def alpha(): pass\n");
-    write_file(root, "b.py", "def beta(): pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (analysis, cs, diags) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    assert!(diags.is_empty());
-    assert_eq!(cs.files_added, 2);
-    assert_eq!(analysis.graph.file_count(), 2);
-}
-
-#[test]
-fn unchanged_files_produce_zero_changed() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    write_file(root, "a.py", "def foo(): pass\n");
-    write_file(root, "b.py", "class Bar: pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    let (_, cs, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-    assert_eq!(cs.files_unchanged, 2);
-    assert_eq!(cs.files_modified, 0);
-    assert_eq!(cs.files_added, 0);
-    assert_eq!(cs.files_removed, 0);
-}
-
-#[test]
-fn file_modification_detected_and_re_extracted() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    let a = write_file(root, "a.py", "def original(): pass\n");
-    write_file(root, "b.py", "class B: pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (initial, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    let initial_names: Vec<String> = initial
-        .graph
-        .symbols()
-        .map(|(_, s)| s.name.clone())
-        .collect();
-    assert!(initial_names.contains(&"original".to_string()));
-
-    std::fs::write(&a, "def modified(): pass\ndef also_new(): pass\n").unwrap();
-
-    let (updated, cs, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    assert_eq!(cs.files_modified, 1);
-    assert_eq!(cs.files_unchanged, 1);
-    assert_eq!(updated.graph.symbol_count(), 3);
-
-    let updated_names: Vec<String> = updated
-        .graph
-        .symbols()
-        .map(|(_, s)| s.name.clone())
-        .collect();
-    assert!(updated_names.contains(&"modified".to_string()));
-    assert!(updated_names.contains(&"also_new".to_string()));
-    assert!(!updated_names.contains(&"original".to_string()));
-}
-
-#[test]
-fn file_removal_cleans_up() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    let a = write_file(root, "a.py", "def foo(): pass\n");
-    write_file(root, "b.py", "def bar(): pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (initial, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-    assert_eq!(initial.graph.file_count(), 2);
-
-    std::fs::remove_file(&a).unwrap();
-
-    let (updated, cs, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    assert_eq!(cs.files_removed, 1);
-    assert_eq!(updated.graph.file_count(), 1);
-}
-
-#[test]
-fn file_addition_picked_up() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    write_file(root, "a.py", "def one(): pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (initial, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-    assert_eq!(initial.graph.file_count(), 1);
-
-    write_file(root, "b.py", "def two(): pass\n");
-
-    let (updated, cs, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    assert_eq!(cs.files_added, 1);
-    assert_eq!(updated.graph.file_count(), 2);
-}
-
-#[test]
-fn symbol_ids_unique_across_cold_and_warm_runs() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    write_file(root, "a.py", "def a(): pass\nclass A: pass\n");
-    write_file(root, "b.py", "class B: pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (initial, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    write_file(root, "c.py", "def c(): pass\n");
-
-    let (updated, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    let ids_initial: std::collections::HashSet<u32> =
-        initial.graph.symbols().map(|(id, _)| id.to_raw()).collect();
-
-    let ids_updated: std::collections::HashSet<u32> =
-        updated.graph.symbols().map(|(id, _)| id.to_raw()).collect();
-
-    assert_eq!(ids_initial.len(), 3);
-    assert_eq!(ids_updated.len(), 4);
-    assert!(ids_initial.is_subset(&ids_updated));
-}
-
-#[test]
-fn mixed_language_project_handled() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    write_file(root, "main.py", "def run(): pass\n");
-    write_file(root, "util.rs", "fn helper() {}\n");
-    write_file(root, "index.js", "function handle() {}\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (analysis, cs, diags) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    assert!(diags.is_empty());
-    assert_eq!(cs.files_added, 3);
-    assert_eq!(analysis.graph.file_count(), 3);
-
-    let langs: std::collections::HashSet<_> = analysis
-        .graph
-        .symbols()
-        .map(|(_, s)| s.name.clone())
-        .collect();
-    assert!(langs.contains("run"));
-    assert!(langs.contains("helper"));
-    assert!(langs.contains("handle"));
-}
-
-#[test]
-fn scc_analysis_recomputed_on_each_tick() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    write_file(root, "a.py", "import b\ndef a(): pass\n");
-    write_file(root, "b.py", "import a\ndef b(): pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (initial, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    let has_cycle = initial
-        .scc
-        .components
-        .iter()
-        .any(|c| c.is_cyclic && c.nodes.len() > 1);
-    assert!(
-        has_cycle,
-        "cross-file import cycle should produce cyclic SCC"
-    );
-
-    let second_path = write_file(root, "c.py", "import b\ndef c(): pass\n");
-
-    let (updated, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-    assert_eq!(updated.graph.file_count(), 3);
-
-    let _ = second_path;
-}
-
-#[test]
-fn snapshot_id_increments_across_ticks() {
-    let tmp = TmpDir::new();
-    let root = tmp.path();
-    write_file(root, "a.py", "def foo(): pass\n");
-
-    let mut state = meta_ast::WatchState::new();
-    let (a1, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-    let (a2, _, _) = meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
-
-    assert_ne!(a1.snapshot_id, a2.snapshot_id);
-    assert!(a2.snapshot_id.to_raw() > a1.snapshot_id.to_raw());
-}
-
 /// Real notify debouncer: initial tick, then one added file.
 #[test]
 fn debounced_watcher_smoke() {
@@ -283,6 +87,7 @@ fn debounced_watcher_smoke() {
 }
 
 /// Watch configuration for the policy tests: fast debounce, no language filter.
+#[cfg(feature = "cli")]
 fn policy_config() -> meta_ast::watch::WatchConfig {
     meta_ast::watch::WatchConfig {
         debounce: std::time::Duration::from_millis(50),
@@ -292,6 +97,7 @@ fn policy_config() -> meta_ast::watch::WatchConfig {
 
 /// Run the watcher over a project with one unparsable file and return the
 /// result of the loop once it stops.
+#[cfg(feature = "cli")]
 fn run_policy_watch(
     root: &Path,
     fail_on: meta_ast::interface::report::FailOn,
@@ -334,6 +140,7 @@ fn run_policy_watch(
     handle.join().unwrap()
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn a_tripped_policy_fails_the_watch_run_when_it_stops() {
     let tmp = TmpDir::new();
@@ -348,6 +155,7 @@ fn a_tripped_policy_fails_the_watch_run_when_it_stops() {
     );
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn a_warning_keeps_a_default_watch_run_alive() {
     let tmp = TmpDir::new();

@@ -46,6 +46,7 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+#[cfg(feature = "cli")]
 impl From<yaml_serde::Error> for Error {
     fn from(error: yaml_serde::Error) -> Self {
         Self::Serialize(error.to_string())

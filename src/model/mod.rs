@@ -161,15 +161,10 @@ pub struct FileExtraction {
     /// symbol data, not source.
     #[serde(skip)]
     pub text: Option<std::sync::Arc<str>>,
-    #[cfg(feature = "metacall-deploy")]
-    pub call_sites: Vec<crate::deploy::scanner::CallSite>,
 }
 
 impl FileExtraction {
     /// Empty extraction for a path. Use as base and assign fields.
-    ///
-    /// Adding a new gated field only updates this constructor.
-    /// Callers assign real values after construction.
     pub fn empty(path: PathBuf, lang: LangId) -> Self {
         Self {
             path,
@@ -180,8 +175,6 @@ impl FileExtraction {
             diagnostics: Vec::new(),
             ast_node_count: 0,
             text: None,
-            #[cfg(feature = "metacall-deploy")]
-            call_sites: Vec::new(),
         }
     }
 

@@ -588,6 +588,82 @@ pub fn scan_file(
     Ok(call_sites)
 }
 
+fn scan_error_diagnostic(path: &Path, error: impl std::fmt::Display) -> crate::model::Diagnostic {
+    crate::model::Diagnostic {
+        path: path.to_path_buf(),
+        severity: crate::model::Severity::Error,
+        message: format!("deploy call site scan failed: {error}"),
+        source_range: None,
+    }
+}
+
+/// Scan extracted files for MetaCall call sites in parallel.
+///
+/// Reuses retained source text when present and reads from disk otherwise,
+/// recording any read, parse, or query error in `diagnostics`.
+pub fn scan_extractions<F>(
+    extractions: &[F],
+    diagnostics: &mut Vec<crate::model::Diagnostic>,
+) -> Vec<CallSite>
+where
+    F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
+{
+    use rayon::prelude::*;
+
+    let per_file: Vec<(Vec<CallSite>, Option<crate::model::Diagnostic>)> = extractions
+        .par_iter()
+        .map(|entry| {
+            let file = entry.borrow();
+            let owned;
+            let source = match &file.text {
+                Some(text) => text.as_bytes(),
+                None => match crate::extractor::read_source_bytes(&file.path) {
+                    Ok(bytes) => {
+                        owned = bytes;
+                        owned.as_slice()
+                    }
+                    Err(error) => {
+                        return (Vec::new(), Some(scan_error_diagnostic(&file.path, error)));
+                    }
+                },
+            };
+            let tree = match crate::parser::parse_tree(file.lang, source, &file.path) {
+                Ok(tree) => tree,
+                Err(error) => return (Vec::new(), Some(scan_error_diagnostic(&file.path, error))),
+            };
+            match scan_file(file.lang, &tree, source, &file.path) {
+                Ok(sites) => (sites, None),
+                Err(error) => (Vec::new(), Some(scan_error_diagnostic(&file.path, error))),
+            }
+        })
+        .collect();
+
+    let mut sites = Vec::new();
+    for (file_sites, maybe_diag) in per_file {
+        sites.extend(file_sites);
+        if let Some(diag) = maybe_diag {
+            diagnostics.push(diag);
+        }
+    }
+    sites.sort_by(|a, b| {
+        (
+            &a.source_file,
+            a.source_range.as_ref().map(|r| (r.byte_start, r.byte_end)),
+            &a.function_name,
+            &a.target_lang,
+            &a.scripts,
+        )
+            .cmp(&(
+                &b.source_file,
+                b.source_range.as_ref().map(|r| (r.byte_start, r.byte_end)),
+                &b.function_name,
+                &b.target_lang,
+                &b.scripts,
+            ))
+    });
+    sites
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,391 +687,682 @@ mod tests {
     }
 
     #[test]
-    fn test_scan_python() {
-        let source = b"metacall_load_from_file('node', ['sum.js'])";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-        assert_eq!(sites[0].scripts, vec!["sum.js"]);
-        assert_eq!(sites[0].confidence, 1.0);
+    fn scan_load_variants() {
+        type LoadCase<'a> = (
+            LangId,
+            &'a str,
+            &'a [u8],
+            CallSiteVariant,
+            Option<&'a str>,
+            Option<&'a [&'a str]>,
+            f32,
+        );
+        let cases: &[LoadCase<'_>] = &[
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall_load_from_file('node', ['sum.js'])",
+                CallSiteVariant::LoadFromFile,
+                Some("node"),
+                Some(&["sum.js"]),
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"metacall_load_from_file('py', ['sum.py'])",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["sum.py"]),
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"metacall::load_from_file(\"py\", [\"sum.py\"])",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["sum.py"]),
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall_load_from_file(LANG, ['sum.js'])",
+                CallSiteVariant::LoadFromFile,
+                Some("LANG"),
+                Some(&["sum.js"]),
+                0.4,
+            ),
+            // After `use metacall::metacall_load_from_file`, the call is bare.
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"metacall_load_from_file(\"py\", [\"sum.py\"])",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["sum.py"]),
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall_load_from_memory('node', 'console.log(\"hi\")')",
+                CallSiteVariant::LoadFromMemory,
+                Some("node"),
+                None,
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall_load_from_package('node', 'express')",
+                CallSiteVariant::LoadFromPackage,
+                Some("node"),
+                Some(&["express"]),
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall_load_from_configuration('cfg/deploy.json')",
+                CallSiteVariant::LoadFromConfiguration,
+                None,
+                Some(&["cfg/deploy.json"]),
+                1.0,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"metacall.LoadFromMemory(\"node\", []string{\"const x = 1;\"})",
+                CallSiteVariant::LoadFromMemory,
+                Some("node"),
+                None,
+                1.0,
+            ),
+            (
+                LangId::C,
+                "test.c",
+                b"metacall_load_from_file(\"node\", paths, size, &handle);",
+                CallSiteVariant::LoadFromFile,
+                Some("node"),
+                Some(&[]),
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall_load_from_file('node', scripts)",
+                CallSiteVariant::LoadFromFile,
+                Some("node"),
+                Some(&[]),
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"metacall::load::from_file(Tag::NodeJS, [\"index.js\"], None)",
+                CallSiteVariant::LoadFromFile,
+                Some("NodeJS"),
+                Some(&["index.js"]),
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall.load_from_file('node', ['a.py'])",
+                CallSiteVariant::LoadFromFile,
+                Some("node"),
+                Some(&["a.py"]),
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"metacall.load_from_file('node', ['a.js'])",
+                CallSiteVariant::LoadFromFile,
+                Some("node"),
+                Some(&["a.js"]),
+                1.0,
+            ),
+            (
+                LangId::Cpp,
+                "test.cpp",
+                b"metacall::load_from_file(\"node\", scripts);",
+                CallSiteVariant::LoadFromFile,
+                Some("node"),
+                Some(&[]),
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"const mc = require(\"metacall\");\nmc.metacall_load_from_file(\"py\", [\"x.py\"]);",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["x.py"]),
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\n(mc).metacall_load_from_file(\"py\", [\"x.py\"]);",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["x.py"]),
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"metacall::load::from_single_file(\"py\", \"x.py\")",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["x.py"]),
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"use metacall::load_from_file as load;\n\nfn main() { load(\"py\", \"x.py\"); }",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["x.py"]),
+                1.0,
+            ),
+            (
+                LangId::Cpp,
+                "main.cpp",
+                b"namespace mc = metacall;\nmc::load_from_file(\"py\", \"x.py\");",
+                CallSiteVariant::LoadFromFile,
+                Some("py"),
+                Some(&["x.py"]),
+                1.0,
+            ),
+        ];
+
+        for &(lang, path, source, ref variant, target_lang, expected_scripts, confidence) in cases {
+            let tree = parse(lang, source);
+            let sites = scan_sites(lang, &tree, source, path);
+            assert_eq!(sites.len(), 1, "case {path}: {sites:?}");
+            assert_eq!(sites[0].variant, *variant, "case {path}");
+            assert_eq!(sites[0].target_lang.as_deref(), target_lang, "case {path}");
+            if let Some(scripts) = expected_scripts {
+                assert_eq!(sites[0].scripts, scripts, "case {path}");
+            }
+            assert_eq!(sites[0].confidence, confidence, "case {path}");
+        }
     }
 
     #[test]
-    fn test_scan_javascript() {
-        let source = b"metacall_load_from_file('py', ['sum.py'])";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("py"));
-        assert_eq!(sites[0].scripts, vec!["sum.py"]);
+    fn scan_client_calls() {
+        type ClientCase<'a> = (LangId, &'a str, &'a [u8], &'a str, bool, f32);
+        let cases: &[ClientCase<'_>] = &[
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall('sum', 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall_await('sum', 1)",
+                "sum",
+                true,
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall(fn_name, 1)",
+                "fn_name",
+                false,
+                0.4,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"metacall(f'fn_{suffix}', 1)",
+                "f'fn_{suffix}'",
+                false,
+                0.4,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"import metacall as mc\n(mc).metacall(\"sum\", 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"from metacall import metacall as m\n((m))(\"sum\", 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"import metacall as mc\nmc.metacall(\"sum\", 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Python,
+                "test.py",
+                b"from metacall import metacall as m\nm(\"sum\", 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"metacall('sum', 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"metacallfms('sum', '{\"a\":1}')",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"metacall(`fn_${suffix}`, 1)",
+                "`fn_${suffix}`",
+                false,
+                0.4,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"const mc = require(\"metacall\");\nmc.metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"const { metacall: m } = require(\"metacall\");\nm(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.mjs",
+                b"import * as mc from \"metacall\";\nmc.metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.mjs",
+                b"import mc from \"metacall\";\nmc.metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.mjs",
+                b"import { metacall as m } from \"metacall\";\nm(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"require(\"metacall\").metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"const mc = require(\"metacall\");\n(mc).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"(metacall)(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"metacall('sum', 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\nmc!.metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\n(mc).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\n((mc!)).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"(require(\"metacall\")).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\n(mc as any).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\n(mc satisfies Shape).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\n(<any>mc).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\n((mc! as any)).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"import * as mc from \"metacall\";\nmc.metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"(metacall as any)(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Tsx,
+                "test.tsx",
+                b"metacall('sum', 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Tsx,
+                "test.tsx",
+                b"import * as mc from \"metacall\";\nmc!.metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Tsx,
+                "test.tsx",
+                b"import * as mc from \"metacall\";\n(mc as any).metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Tsx,
+                "test.tsx",
+                b"const mc = require(\"metacall\");\nmc.metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::C,
+                "test.c",
+                b"metacallv_s(\"sum\", args, size);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::C,
+                "test.c",
+                b"metacall_await_s(\"sum\", args, size, resolve, reject, data);",
+                "sum",
+                true,
+                1.0,
+            ),
+            (
+                LangId::C,
+                "test.c",
+                b"void f() { (metacall)(\"sum\", 1, 2); }",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Cpp,
+                "test.cpp",
+                b"metacall(\"sum\", 1, 2);",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Cpp,
+                "test.cpp",
+                b"void f() { (metacall)(\"sum\", 1, 2); }",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"metacall.Call(\"sum\", 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"metacall.Await(\"sum\", resolve, reject, ctx, 1)",
+                "sum",
+                true,
+                1.0,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"metacall.CallUnsafe(\"sum\", 1, 2)",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"metacall.AwaitUnsafe(\"sum\", resolve, reject, ctx)",
+                "sum",
+                true,
+                1.0,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"package main\nfunc main() { metacall.Call(handler) }",
+                "handler",
+                false,
+                0.4,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"import mc \"metacall\"\n\nfunc main() { (mc).Call(\"sum\", 1, 2) }",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Go,
+                "main.go",
+                b"import mc \"metacall\"\n\nfunc main() { mc.Call(\"sum\", 1, 2) }",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"metacall::metacall_no_arg(\"greet\")",
+                "greet",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"metacall::metacall_untyped_no_arg(\"greet\")",
+                "greet",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"metacall::metacall(\"sum\", &[1, 2])",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"fn main() { (metacall)(\"sum\", &[1, 2]); }",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"use metacall as mc;\n\nfn main() { mc::metacall(\"sum\", &[1, 2]); }",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Ruby,
+                "test.rb",
+                b"metacall(\"sum\", 1, 2)\n",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Ruby,
+                "test.rb",
+                b"metacall.metacall(\"sum\", 1, 2)\n",
+                "sum",
+                false,
+                1.0,
+            ),
+            (
+                LangId::Ruby,
+                "test.rb",
+                b"(metacall).metacall(\"sum\", 1, 2)\n",
+                "sum",
+                false,
+                1.0,
+            ),
+        ];
+
+        for &(lang, path, source, expected_fn, is_async, confidence) in cases {
+            let tree = parse(lang, source);
+            let sites = scan_sites(lang, &tree, source, path);
+            assert_eq!(sites.len(), 1, "case {path}: {sites:?}");
+            assert_eq!(sites[0].variant, CallSiteVariant::ClientCall, "case {path}");
+            assert_eq!(
+                sites[0].function_name.as_deref(),
+                Some(expected_fn),
+                "case {path}"
+            );
+            assert_eq!(sites[0].is_async, is_async, "case {path}");
+            assert_eq!(sites[0].confidence, confidence, "case {path}");
+            assert!(sites[0].scripts.is_empty(), "case {path}");
+            assert!(sites[0].source_range.is_some(), "case {path}");
+        }
     }
 
     #[test]
-    fn test_scan_rust() {
-        let source = b"metacall::load_from_file(\"py\", [\"sum.py\"])";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("py"));
-        assert_eq!(sites[0].scripts, vec!["sum.py"]);
-    }
-
-    #[test]
-    fn test_scan_computed_args() {
-        let source = b"metacall_load_from_file(LANG, ['sum.js'])";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].confidence, 0.4);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("LANG"));
-    }
-
-    #[test]
-    fn test_scan_rust_bare_name() {
-        // After `use metacall::metacall_load_from_file`, the call is bare.
-        let source = b"metacall_load_from_file(\"py\", [\"sum.py\"])";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("py"));
-        assert_eq!(sites[0].scripts, vec!["sum.py"]);
-    }
-
-    #[test]
-    fn test_scan_python_load_from_memory() {
-        let source = b"metacall_load_from_memory('node', 'console.log(\"hi\")')";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromMemory);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-    }
-
-    #[test]
-    fn test_scan_python_load_from_package() {
-        let source = b"metacall_load_from_package('node', 'express')";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromPackage);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-        assert_eq!(sites[0].scripts, vec!["express"]);
-    }
-
-    #[test]
-    fn test_scan_load_from_configuration_carries_the_path_in_scripts() {
-        let source = b"metacall_load_from_configuration('cfg/deploy.json')";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromConfiguration);
-        assert_eq!(sites[0].scripts, vec!["cfg/deploy.json"]);
-        assert_eq!(sites[0].target_lang, None);
-    }
-
-    #[test]
-    fn test_scan_go_load_from_memory() {
-        let source = b"metacall.LoadFromMemory(\"node\", []string{\"const x = 1;\"})";
-        let tree = parse(LangId::Go, source);
-        let sites = scan_sites(LangId::Go, &tree, source, "main.go");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromMemory);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-    }
-
-    #[test]
-    fn test_scan_python_client_call() {
-        let source = b"metacall('sum', 1, 2)";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-        assert!(!sites[0].is_async);
-        assert!(sites[0].scripts.is_empty());
-        assert_eq!(sites[0].confidence, 1.0);
-        assert!(sites[0].source_range.is_some());
-    }
-
-    #[test]
-    fn test_scan_python_client_await() {
-        let source = b"metacall_await('sum', 1)";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert!(sites[0].is_async);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_python_computed_function_name() {
-        let source = b"metacall(fn_name, 1)";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("fn_name"));
-        assert_eq!(sites[0].confidence, 0.4);
-    }
-
-    #[test]
-    fn test_scan_javascript_client_call() {
-        let source = b"metacall('sum', 1, 2)";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_c_load_from_file() {
-        let source = b"metacall_load_from_file(\"node\", paths, size, &handle);";
-        let tree = parse(LangId::C, source);
-        let sites = scan_sites(LangId::C, &tree, source, "test.c");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-    }
-
-    #[test]
-    fn test_scan_c_client_call() {
-        let source = b"metacall(\"sum\", 1, 2);\nmetacallv(\"sum\", args);";
-        let tree = parse(LangId::C, source);
-        let sites = scan_sites(LangId::C, &tree, source, "test.c");
-        assert_eq!(sites.len(), 2);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[1].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_go_client_call() {
-        let source = b"metacall.Call(\"sum\", 1, 2)";
-        let tree = parse(LangId::Go, source);
-        let sites = scan_sites(LangId::Go, &tree, source, "main.go");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_go_client_await() {
-        let source = b"metacall.Await(\"sum\", resolve, reject, ctx, 1)";
-        let tree = parse(LangId::Go, source);
-        let sites = scan_sites(LangId::Go, &tree, source, "main.go");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert!(sites[0].is_async);
-    }
-
-    #[test]
-    fn test_scan_typescript_client_call() {
-        let source = b"metacall('sum', 1, 2)";
-        let tree = parse(LangId::TypeScript, source);
-        let sites = scan_sites(LangId::TypeScript, &tree, source, "test.ts");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_tsx_client_call() {
-        let source = b"metacall('sum', 1, 2)";
-        let tree = parse(LangId::Tsx, source);
-        let sites = scan_sites(LangId::Tsx, &tree, source, "test.tsx");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_cpp_client_call() {
-        let source = b"metacall(\"sum\", 1, 2);";
-        let tree = parse(LangId::Cpp, source);
-        let sites = scan_sites(LangId::Cpp, &tree, source, "test.cpp");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_node_metacallfms() {
-        let source = b"metacallfms('sum', '{\"a\":1}')";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_rust_metacall_no_arg() {
-        let source = b"metacall::metacall_no_arg(\"greet\")";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("greet"));
-    }
-
-    #[test]
-    fn test_scan_rust_metacall_untyped_no_arg() {
-        let source = b"metacall::metacall_untyped_no_arg(\"greet\")";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("greet"));
-        assert!(!sites[0].is_async);
-    }
-
-    #[test]
-    fn test_scan_go_call_unsafe() {
-        let source = b"metacall.CallUnsafe(\"sum\", 1, 2)";
-        let tree = parse(LangId::Go, source);
-        let sites = scan_sites(LangId::Go, &tree, source, "main.go");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-        assert!(!sites[0].is_async);
-    }
-
-    #[test]
-    fn test_scan_go_await_unsafe_is_async() {
-        let source = b"metacall.AwaitUnsafe(\"sum\", resolve, reject, ctx)";
-        let tree = parse(LangId::Go, source);
-        let sites = scan_sites(LangId::Go, &tree, source, "main.go");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert!(sites[0].is_async);
-    }
-
-    #[test]
-    fn test_scan_c_metacallv_s() {
-        let source = b"metacallv_s(\"sum\", args, size);";
-        let tree = parse(LangId::C, source);
-        let sites = scan_sites(LangId::C, &tree, source, "test.c");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_c_metacall_await_s_is_async() {
-        let source = b"metacall_await_s(\"sum\", args, size, resolve, reject, data);";
-        let tree = parse(LangId::C, source);
-        let sites = scan_sites(LangId::C, &tree, source, "test.c");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert!(sites[0].is_async);
-    }
-
-    #[test]
-    fn test_scan_python_fstring_is_computed_name() {
-        // An f-string is not a plain literal: the runtime name is computed,
-        // so confidence must drop to 0.4.
-        let source = b"metacall(f'fn_{suffix}', 1)";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert!(sites[0].function_name.as_deref().unwrap().contains("fn_"));
-        assert_eq!(sites[0].confidence, 0.4);
-    }
-
-    #[test]
-    fn test_scan_javascript_template_string_is_computed_name() {
-        let source = b"metacall(`fn_${suffix}`, 1)";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].confidence, 0.4);
-    }
-
-    #[test]
-    fn test_scan_metacall_handle_not_matched() {
-        // metacall_handle(tag, name) has a per-port argument layout (tag
-        // first in C/Node, handle first in Rust), so it is not matched.
-        let py_source = b"metacall_handle('node', 'sum')";
-        let py_tree = parse(LangId::Python, py_source);
-        let py_sites = scan_sites(LangId::Python, &py_tree, py_source, "test.py");
-        assert!(py_sites.is_empty());
-
-        let c_source = b"metacall_handle(\"node\", \"sum\");";
+    fn scan_multi_call_and_api_lists() {
+        let c_source = b"metacall(\"sum\", 1, 2);\nmetacallv(\"sum\", args);";
         let c_tree = parse(LangId::C, c_source);
         let c_sites = scan_sites(LangId::C, &c_tree, c_source, "test.c");
-        assert!(c_sites.is_empty());
-    }
-
-    #[test]
-    fn test_scan_rust_client_call() {
-        let source = b"metacall::metacall(\"sum\", &[1, 2])";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-    }
-
-    #[test]
-    fn test_scan_rust_from_single_file() {
-        let source = b"metacall::load::from_single_file(\"py\", \"x.py\")";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].scripts, vec!["x.py"]);
-    }
-
-    #[test]
-    fn test_scan_ignores_metacall_inspect() {
-        let source = b"metacall_inspect()";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert!(sites.is_empty());
-    }
-
-    /// Rust classification must not accept a look-alike helper name, and the
-    /// genuine `metacall::load::*` names must still be detected.
-    #[test]
-    fn test_scan_rust_rejects_lookalike_helpers() {
-        let source = br#"
-fn f() { let a = reader.read_from_file("a"); }
-fn g() { let b = loader.load_from_memory_cache("b"); }
-fn h() { let c = copy_from_file_buffer("c"); }
-fn i() { let d = cache_from_configuration("d"); }
-"#;
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
+        assert_eq!(c_sites.len(), 2);
         assert!(
-            sites.is_empty(),
-            "look-alike helpers must not be MetaCall sites: {:?}",
-            sites
+            c_sites
                 .iter()
-                .map(|s| (&s.variant, &s.scripts))
-                .collect::<Vec<_>>()
+                .all(|s| s.variant == CallSiteVariant::ClientCall)
         );
+        assert_eq!(c_sites[0].function_name.as_deref(), Some("sum"));
 
-        let genuine = b"metacall::load::from_file(Tag::NodeJS, [\"index.js\"], None)";
-        let tree = parse(LangId::Rust, genuine);
-        let sites = scan_sites(LangId::Rust, &tree, genuine, "lib.rs");
-        assert_eq!(sites.len(), 1, "the real load API must still be detected");
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-    }
-
-    /// The script-language predicates must accept the full MetaCall client API,
-    /// not only `metacall` and `metacall_await`.
-    #[test]
-    fn test_scan_python_accepts_the_full_client_api() {
-        let source = br#"
+        let py_source = br#"
 metacallv("multiply", 2, 3)
 metacallt("multiply", "int", "int")
 metacall_no_arg()
@@ -1003,509 +1370,68 @@ metacall_untyped("multiply", 2, 3)
 metacallfms_await("x")
 metacall_await_s("x", 1)
 "#;
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        let names: Vec<&str> = sites
-            .iter()
-            .filter_map(|s| s.function_name.as_deref().or(s.target_lang.as_deref()))
-            .collect();
+        let py_tree = parse(LangId::Python, py_source);
+        let py_sites = scan_sites(LangId::Python, &py_tree, py_source, "test.py");
         assert_eq!(
-            sites.len(),
+            py_sites.len(),
             6,
-            "every client API name must be scanned, got {names:?}"
-        );
-    }
-
-    /// The Go package selector must match the package exactly.
-    ///
-    /// Two arguments are required: with one argument tree-sitter-go parses
-    /// `pkg.Fn(x)` as a type conversion, not a call.
-    #[test]
-    fn test_scan_go_single_argument_call_is_detected() {
-        // This grammar parses a one argument call as a type conversion.
-        let source = b"package main\nfunc main() { metacall.Call(handler) }";
-        let tree = parse(LangId::Go, source);
-        let sites = scan_sites(LangId::Go, &tree, source, "main.go");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some("handler"));
-    }
-
-    #[test]
-    fn test_scan_go_rejects_a_lookalike_package() {
-        let source = b"metacallmock.Call(\"x\", 1)";
-        let tree = parse(LangId::Go, source);
-        let sites = scan_sites(LangId::Go, &tree, source, "main.go");
-        assert!(sites.is_empty(), "metacallmock is not the MetaCall package");
-
-        let genuine = b"metacall.Call(\"x\", 1)";
-        let tree = parse(LangId::Go, genuine);
-        let sites = scan_sites(LangId::Go, &tree, genuine, "main.go");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-    }
-
-    #[test]
-    fn test_scan_c_array_pointer_contributes_no_scripts() {
-        let source = b"metacall_load_from_file(\"node\", paths, size, &handle);";
-        let tree = parse(LangId::C, source);
-        let sites = scan_sites(LangId::C, &tree, source, "test.c");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-        assert!(
-            sites[0].scripts.is_empty(),
-            "a variable is not a path: {:?}",
-            sites[0].scripts
-        );
-        assert_eq!(sites[0].confidence, 1.0);
-    }
-
-    #[test]
-    fn test_scan_python_variable_scripts_contribute_no_scripts() {
-        let source = b"metacall_load_from_file('node', scripts)";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert!(
-            sites[0].scripts.is_empty(),
-            "a variable is not a path: {:?}",
-            sites[0].scripts
+            "every client API name must be scanned: {py_sites:?}"
         );
     }
 
     #[test]
-    fn test_scan_rust_tag_path_resolves() {
-        let source = b"metacall::load::from_file(Tag::NodeJS, [\"index.js\"], None)";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("NodeJS"));
-        assert_eq!(sites[0].scripts, vec!["index.js"]);
-        assert_eq!(sites[0].confidence, 1.0);
-    }
+    fn scan_ignores_non_metacall_and_lookalike_calls() {
+        let ignored: &[(LangId, &str, &[u8])] = &[
+            (LangId::Python, "test.py", b"metacall_handle('node', 'sum')"),
+            (LangId::C, "test.c", b"metacall_handle(\"node\", \"sum\");"),
+            (LangId::Python, "test.py", b"metacall_inspect()"),
+            (LangId::Python, "test.py", b"db.Call('x')"),
+            (LangId::JavaScript, "test.js", b"db.Call('x')"),
+            (LangId::Go, "main.go", b"metacallmock.Call(\"x\", 1)"),
+            (LangId::Rust, "lib.rs", b"other::load_from_file(\"py\", [\"sum.py\"])"),
+            (
+                LangId::Rust,
+                "lib.rs",
+                br#"
+fn f() { let a = reader.read_from_file("a"); }
+fn g() { let b = loader.load_from_memory_cache("b"); }
+fn h() { let c = copy_from_file_buffer("c"); }
+fn i() { let d = cache_from_configuration("d"); }
+"#,
+            ),
+            (
+                LangId::Ruby,
+                "test.rb",
+                b"db.metacall('x')\nlogger.metacall_load_from_file('py', ['x.py'])\n",
+            ),
+            (LangId::JavaScript, "test.js", b"(db)(\"x\");\n(log)(1);\n"),
+            (
+                LangId::Rust,
+                "lib.rs",
+                b"use metacall as mc;\nfn main() { (mc)::metacall(\"sum\", &[1, 2]); }",
+            ),
+            (
+                LangId::Cpp,
+                "main.cpp",
+                b"namespace mc = metacall;\nvoid f() { (mc)::load_from_file(\"py\", \"x.py\"); }",
+            ),
+            (
+                LangId::TypeScript,
+                "test.ts",
+                b"const db = require(\"db\");\n(db).Call('x');\n(require(\"metacall-client\")).metacall('x');\n(db!).Call('x');",
+            ),
+            (
+                LangId::JavaScript,
+                "test.js",
+                b"const db = require(\"db\");\ndb.Call('x');\nconst m = require(\"metacall-client\");\nm.metacall('x');",
+            ),
+        ];
 
-    #[test]
-    fn test_scan_rust_rejects_a_lookalike_path() {
-        let source = b"other::load_from_file(\"py\", [\"sum.py\"])";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert!(sites.is_empty(), "other:: is not the metacall path");
-    }
-
-    #[test]
-    fn test_scan_python_member_load_is_detected() {
-        let source = b"metacall.load_from_file('node', ['a.py'])";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-        assert_eq!(sites[0].scripts, vec!["a.py"]);
-    }
-
-    #[test]
-    fn test_scan_python_member_call_on_another_object_is_ignored() {
-        let source = b"db.Call('x')";
-        let tree = parse(LangId::Python, source);
-        let sites = scan_sites(LangId::Python, &tree, source, "test.py");
-        assert!(sites.is_empty(), "db.Call is not a MetaCall invocation");
-    }
-
-    #[test]
-    fn test_scan_javascript_member_load_is_detected() {
-        let source = b"metacall.load_from_file('node', ['a.js'])";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].scripts, vec!["a.js"]);
-    }
-
-    #[test]
-    fn test_scan_javascript_member_call_on_another_object_is_ignored() {
-        let source = b"db.Call('x')";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert!(sites.is_empty(), "db.Call is not a MetaCall invocation");
-    }
-
-    #[test]
-    fn test_scan_cpp_qualified_load_is_detected() {
-        let source = b"metacall::load_from_file(\"node\", scripts);";
-        let tree = parse(LangId::Cpp, source);
-        let sites = scan_sites(LangId::Cpp, &tree, source, "test.cpp");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("node"));
-    }
-
-    /// A renamed module receiver is accepted; a rename of anything else is not.
-    fn assert_one_client_call(id: LangId, source: &[u8], path: &str, expected: &str) {
-        let tree = parse(id, source);
-        let sites = scan_sites(id, &tree, source, path);
-        assert_eq!(sites.len(), 1, "one call site expected: {sites:?}");
-        assert_eq!(sites[0].variant, CallSiteVariant::ClientCall);
-        assert_eq!(sites[0].function_name.as_deref(), Some(expected));
-    }
-
-    #[test]
-    fn test_scan_javascript_require_alias_binds_the_module() {
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"const mc = require(\"metacall\");\nmc.metacall(\"sum\", 1, 2);",
-            "test.js",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_javascript_require_destructuring_renames_a_member() {
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"const { metacall: m } = require(\"metacall\");\nm(\"sum\", 1, 2);",
-            "test.js",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_javascript_require_alias_loads() {
-        let source =
-            b"const mc = require(\"metacall\");\nmc.metacall_load_from_file(\"py\", [\"x.py\"]);";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("py"));
-        assert_eq!(sites[0].scripts, vec!["x.py"]);
-    }
-
-    #[test]
-    fn test_scan_javascript_import_forms_bind_names() {
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"import * as mc from \"metacall\";\nmc.metacall(\"sum\", 1, 2);",
-            "test.mjs",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"import mc from \"metacall\";\nmc.metacall(\"sum\", 1, 2);",
-            "test.mjs",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"import { metacall as m } from \"metacall\";\nm(\"sum\", 1, 2);",
-            "test.mjs",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_javascript_inline_require_receiver() {
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"require(\"metacall\").metacall(\"sum\", 1, 2);",
-            "test.js",
-            "sum",
-        );
-    }
-
-    /// Wrapping parentheses and the TypeScript non-null assertion keep the receiver.
-    #[test]
-    fn test_scan_typescript_wrapped_receivers() {
-        assert_one_client_call(
-            LangId::TypeScript,
-            b"import * as mc from \"metacall\";\nmc!.metacall(\"sum\", 1, 2);",
-            "test.ts",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::TypeScript,
-            b"import * as mc from \"metacall\";\n(mc).metacall(\"sum\", 1, 2);",
-            "test.ts",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::TypeScript,
-            b"import * as mc from \"metacall\";\n((mc!)).metacall(\"sum\", 1, 2);",
-            "test.ts",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::Tsx,
-            b"import * as mc from \"metacall\";\nmc!.metacall(\"sum\", 1, 2);",
-            "test.tsx",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_wrapped_load_and_inline_require_receivers() {
-        let source =
-            b"import * as mc from \"metacall\";\n(mc).metacall_load_from_file(\"py\", [\"x.py\"]);";
-        let tree = parse(LangId::TypeScript, source);
-        let sites = scan_sites(LangId::TypeScript, &tree, source, "test.ts");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].scripts, vec!["x.py"]);
-
-        assert_one_client_call(
-            LangId::TypeScript,
-            b"(require(\"metacall\")).metacall(\"sum\", 1, 2);",
-            "test.ts",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"const mc = require(\"metacall\");\n(mc).metacall(\"sum\", 1, 2);",
-            "test.js",
-            "sum",
-        );
-    }
-
-    /// Every supported language peels the wrappers its grammar can produce.
-    #[test]
-    fn test_scan_typescript_type_wrappers() {
-        for source in [
-            &b"import * as mc from \"metacall\";\n(mc as any).metacall(\"sum\", 1, 2);"[..],
-            &b"import * as mc from \"metacall\";\n(mc satisfies Shape).metacall(\"sum\", 1, 2);"[..],
-            &b"import * as mc from \"metacall\";\n(<any>mc).metacall(\"sum\", 1, 2);"[..],
-            &b"import * as mc from \"metacall\";\n((mc! as any)).metacall(\"sum\", 1, 2);"[..],
-        ] {
-            assert_one_client_call(LangId::TypeScript, source, "test.ts", "sum");
+        for &(lang, path, source) in ignored {
+            let tree = parse(lang, source);
+            let sites = scan_sites(lang, &tree, source, path);
+            assert!(sites.is_empty(), "expected no sites for {path}: {sites:?}");
         }
-        assert_one_client_call(
-            LangId::Tsx,
-            b"import * as mc from \"metacall\";\n(mc as any).metacall(\"sum\", 1, 2);",
-            "test.tsx",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_python_parenthesized_receiver() {
-        assert_one_client_call(
-            LangId::Python,
-            b"import metacall as mc\n(mc).metacall(\"sum\", 1, 2)",
-            "test.py",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::Python,
-            b"from metacall import metacall as m\n((m))(\"sum\", 1, 2)",
-            "test.py",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_go_parenthesized_receiver() {
-        assert_one_client_call(
-            LangId::Go,
-            b"import mc \"metacall\"\n\nfunc main() { (mc).Call(\"sum\", 1, 2) }",
-            "main.go",
-            "sum",
-        );
-    }
-
-    /// Ruby calls carry a receiver as a field; only the module may have one.
-    #[test]
-    fn test_scan_ruby_receivers() {
-        let bare = b"metacall(\"sum\", 1, 2)\n";
-        let tree = parse(LangId::Ruby, bare);
-        let sites = scan_sites(LangId::Ruby, &tree, bare, "test.rb");
-        assert_eq!(sites.len(), 1, "a bare call is a client call: {sites:?}");
-        assert_eq!(sites[0].function_name.as_deref(), Some("sum"));
-
-        assert_one_client_call(
-            LangId::Ruby,
-            b"metacall.metacall(\"sum\", 1, 2)\n",
-            "test.rb",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::Ruby,
-            b"(metacall).metacall(\"sum\", 1, 2)\n",
-            "test.rb",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_ruby_receiver_of_another_object_is_ignored() {
-        let source = b"db.metacall('x')\nlogger.metacall_load_from_file('py', ['x.py'])\n";
-        let tree = parse(LangId::Ruby, source);
-        let sites = scan_sites(LangId::Ruby, &tree, source, "test.rb");
-        assert!(
-            sites.is_empty(),
-            "a receiver must be the module itself: {sites:?}"
-        );
-    }
-
-    /// Two grammars cannot wrap a module receiver at all, and the parse shows it.
-    /// A wrapped callee is the same call: parentheses keep the value, and the
-    /// TypeScript type wrappers do too.
-    #[test]
-    fn test_scan_wrapped_callees() {
-        assert_one_client_call(
-            LangId::JavaScript,
-            b"(metacall)(\"sum\", 1, 2);",
-            "test.js",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::TypeScript,
-            b"(metacall as any)(\"sum\", 1, 2);",
-            "test.ts",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::C,
-            b"void f() { (metacall)(\"sum\", 1, 2); }",
-            "test.c",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::Cpp,
-            b"void f() { (metacall)(\"sum\", 1, 2); }",
-            "test.cpp",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::Rust,
-            b"fn main() { (metacall)(\"sum\", &[1, 2]); }",
-            "lib.rs",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_wrapped_callee_of_another_name_is_ignored() {
-        let source = b"(db)(\"x\");\n(log)(1);\n";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert!(
-            sites.is_empty(),
-            "wrapping must not admit another callee: {sites:?}"
-        );
-    }
-
-    #[test]
-    fn test_scan_unwrappable_receivers_stay_undetected() {
-        let rust = b"use metacall as mc;\nfn main() { (mc)::metacall(\"sum\", &[1, 2]); }";
-        let tree = parse(LangId::Rust, rust);
-        assert!(
-            scan_sites(LangId::Rust, &tree, rust, "lib.rs").is_empty(),
-            "a parenthesized Rust path is a syntax error, not a receiver"
-        );
-
-        let cpp = b"namespace mc = metacall;\nvoid f() { (mc)::load_from_file(\"py\", \"x.py\"); }";
-        let tree = parse(LangId::Cpp, cpp);
-        assert!(
-            scan_sites(LangId::Cpp, &tree, cpp, "main.cpp").is_empty(),
-            "a parenthesized C++ namespace is a cast, not a receiver"
-        );
-    }
-
-    #[test]
-    fn test_scan_wrapped_receivers_of_another_module_are_ignored() {
-        let source = b"const db = require(\"db\");\n(db).Call('x');\n(require(\"metacall-client\")).metacall('x');\n(db!).Call('x');";
-        let tree = parse(LangId::TypeScript, source);
-        let sites = scan_sites(LangId::TypeScript, &tree, source, "test.ts");
-        assert!(
-            sites.is_empty(),
-            "wrapping must not admit another module: {sites:?}"
-        );
-    }
-
-    #[test]
-    fn test_scan_javascript_alias_of_another_module_is_ignored() {
-        let source = b"const db = require(\"db\");\ndb.Call('x');\nconst m = require(\"metacall-client\");\nm.metacall('x');";
-        let tree = parse(LangId::JavaScript, source);
-        let sites = scan_sites(LangId::JavaScript, &tree, source, "test.js");
-        assert!(
-            sites.is_empty(),
-            "only the metacall module aliases count: {sites:?}"
-        );
-    }
-
-    #[test]
-    fn test_scan_typescript_alias_forms() {
-        assert_one_client_call(
-            LangId::TypeScript,
-            b"import * as mc from \"metacall\";\nmc.metacall(\"sum\", 1, 2);",
-            "test.ts",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::Tsx,
-            b"const mc = require(\"metacall\");\nmc.metacall(\"sum\", 1, 2);",
-            "test.tsx",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_python_alias_forms() {
-        assert_one_client_call(
-            LangId::Python,
-            b"import metacall as mc\nmc.metacall(\"sum\", 1, 2)",
-            "test.py",
-            "sum",
-        );
-        assert_one_client_call(
-            LangId::Python,
-            b"from metacall import metacall as m\nm(\"sum\", 1, 2)",
-            "test.py",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_go_import_alias() {
-        assert_one_client_call(
-            LangId::Go,
-            b"import mc \"metacall\"\n\nfunc main() { mc.Call(\"sum\", 1, 2) }",
-            "main.go",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_rust_use_alias() {
-        assert_one_client_call(
-            LangId::Rust,
-            b"use metacall as mc;\n\nfn main() { mc::metacall(\"sum\", &[1, 2]); }",
-            "lib.rs",
-            "sum",
-        );
-    }
-
-    #[test]
-    fn test_scan_rust_use_alias_of_a_member_keeps_its_variant() {
-        let source =
-            b"use metacall::load_from_file as load;\n\nfn main() { load(\"py\", \"x.py\"); }";
-        let tree = parse(LangId::Rust, source);
-        let sites = scan_sites(LangId::Rust, &tree, source, "lib.rs");
-        assert_eq!(sites.len(), 1, "one load site expected: {sites:?}");
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].target_lang.as_deref(), Some("py"));
-        assert_eq!(sites[0].scripts, vec!["x.py"]);
-    }
-
-    #[test]
-    fn test_scan_cpp_namespace_alias() {
-        let source = b"namespace mc = metacall;\nmc::load_from_file(\"py\", \"x.py\");";
-        let tree = parse(LangId::Cpp, source);
-        let sites = scan_sites(LangId::Cpp, &tree, source, "main.cpp");
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0].variant, CallSiteVariant::LoadFromFile);
-        assert_eq!(sites[0].scripts, vec!["x.py"]);
     }
 
     #[test]

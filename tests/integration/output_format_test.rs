@@ -1,3 +1,5 @@
+#![cfg(feature = "cli")]
+
 use meta_ast::model::LangId;
 use meta_ast::model::{LineColumn, SourceRange, Symbol, SymbolId, SymbolKind, Visibility};
 use meta_ast::output::OutputFormat;

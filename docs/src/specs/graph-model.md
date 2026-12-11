@@ -93,17 +93,16 @@ lowercase language names, in enum declaration order:
 `python`, `javascript`, `typescript`, `tsx`, `c`, `cpp`, `rust`, `go`, `ruby`
 
 These values also parse back through the CLI `--language` flag. The same names
-apply to the strum `Display`/`AsRefStr` and serde representations of `LangId`.
+apply to the `Display`/`FromStr` and serde representations of `LangId`.
 
 Graph output schema version 3 drops the unused dataflow metadata and edge
 fields (`data_node_count`, `data_scope`, `type_hint`, `flow_kind`) after version 2
 added `file_path` and `source_range` to serialized symbol nodes. `.metast` shards
-declare `SHARD_SCHEMA_VERSION` (6) in `header.json` and in every record, spelling
-symbol kinds and visibility in lowercase. Version 6 drops `flow_kind` and the
-`flow` edge variant after version 5 normalized unquoted UTF-8 import specifiers
-and added `name_range` per symbol. Shards store stable language-scoped endpoint
-names and regenerate symbol IDs on load. A reader refuses any other version, so an
-index written before a schema bump must be regenerated.
+declare `SHARD_SCHEMA_VERSION` (7) in `header.json` and in every record, spelling
+symbol kinds and visibility in lowercase. Version 7 drops deploy-only `call_sites`
+from shard records after version 6 dropped `flow_kind` and the `flow` edge variant.
+Shards store stable language-scoped endpoint names and regenerate symbol IDs on load.
+A reader refuses any other version, so an index written before a schema bump must be regenerated.
 
 ## 7. Known limitations
 

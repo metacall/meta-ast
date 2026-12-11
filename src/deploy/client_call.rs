@@ -258,6 +258,67 @@ where
     }
 }
 
+/// Resolve client call sites, insert file and symbol `Reference` edges, and
+/// append unresolved-target diagnostics.
+pub fn apply_client_calls_to_graph<F>(
+    graph: &mut CodeGraph,
+    extractions: &[F],
+    call_sites: &[CallSite],
+    root: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ResolvedClientCall>
+where
+    F: std::borrow::Borrow<FileExtraction> + Sync,
+{
+    if call_sites.is_empty() {
+        return Vec::new();
+    }
+    let projections = resolve_client_call_projections(graph, extractions, call_sites, root);
+    diagnostics.extend(projections.diagnostics);
+    for (from, to, confidence) in projections.file_edges {
+        graph.add_edge_normalized(
+            from,
+            to,
+            crate::graph::edge::EdgeKind::Reference,
+            confidence,
+        );
+    }
+    for (from, to, confidence) in projections.symbol_edges {
+        if let (Some(from_idx), Some(to_idx)) =
+            (graph.symbol_node_index(from), graph.symbol_node_index(to))
+        {
+            graph.add_edge_normalized(
+                from_idx,
+                to_idx,
+                crate::graph::edge::EdgeKind::Reference,
+                confidence,
+            );
+        }
+    }
+    projections.resolved
+}
+
+/// Apply client call edges to an existing analysis and recompute SCCs when any
+/// call site resolved to a graph edge.
+pub fn apply_client_calls(
+    analysis: &mut crate::pipeline::GraphAnalysis,
+    call_sites: &[CallSite],
+    root: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ResolvedClientCall> {
+    let resolved = apply_client_calls_to_graph(
+        &mut analysis.graph,
+        &analysis.extractions,
+        call_sites,
+        root,
+        diagnostics,
+    );
+    if !resolved.is_empty() {
+        analysis.scc = crate::graph::scc::SccAnalysis::analyze(analysis.graph.graph());
+    }
+    resolved
+}
+
 fn enclosing_symbol(
     path_to_extraction: &HashMap<&Path, &FileExtraction>,
     path: &Path,
@@ -802,5 +863,67 @@ mod tests {
             1.0
         );
         assert!(resolution.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn client_call_stage_projects_the_call_onto_its_symbol() {
+        use crate::graph::edge::EdgeKind;
+
+        let mut fx = Fixture::new();
+        fx.add_file("/proj/orchestrator.py", LangId::Python);
+        let (_, math_idx) = fx.add_file("/proj/math.js", LangId::JavaScript);
+        let mut caller_ext =
+            FileExtraction::empty(PathBuf::from("/proj/orchestrator.py"), LangId::Python);
+        caller_ext.symbols = vec![symbol(
+            1,
+            "compute",
+            "/proj/orchestrator.py",
+            LangId::Python,
+        )];
+        fx.extractions.push(Arc::new(caller_ext));
+        fx.graph.add_node(NodeData::Symbol(SymbolNode::from_symbol(
+            &symbol(1, "compute", "/proj/orchestrator.py", LangId::Python),
+            FileId::new(1).unwrap(),
+        )));
+        let _ = math_idx;
+        let target_sym = symbol(2, "multiply", "/proj/math.js", LangId::JavaScript);
+        fx.add_symbol(
+            &target_sym,
+            FileId::new(2).unwrap(),
+            "/proj/math.js",
+            LangId::JavaScript,
+        );
+
+        let call_sites = vec![CallSite::call(
+            PathBuf::from("/proj/orchestrator.py"),
+            LangId::Python,
+            "multiply".to_string(),
+            false,
+            Some(test_range()),
+            1.0,
+        )];
+        let mut diagnostics = Vec::new();
+        let resolved = apply_client_calls_to_graph(
+            &mut fx.graph,
+            &fx.extractions,
+            &call_sites,
+            Path::new("/proj"),
+            &mut diagnostics,
+        );
+
+        let edge = fx
+            .graph
+            .reference_edges()
+            .find(|(source, target, _)| {
+                *source == SymbolId::new(1).unwrap() && *target == SymbolId::new(2).unwrap()
+            })
+            .expect("the invocation must project onto its symbol");
+        assert_eq!(resolved.len(), 1, "the pass hands back its records");
+        assert_eq!(resolved[0].target, edge.1);
+        assert_eq!(
+            resolved[0].confidence, edge.2,
+            "the record carries the confidence of the edge it produced"
+        );
+        let _ = EdgeKind::Reference;
     }
 }

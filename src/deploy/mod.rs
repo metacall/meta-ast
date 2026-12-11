@@ -27,16 +27,10 @@ pub struct DeployConfig {
     pub max_pod_size: usize,
 }
 
-/// MetaCall call sites collected from an analysis.
-///
-/// The scan reuses the extractions of the pipeline run, so no file is parsed
-/// twice.
+#[cfg(test)]
 fn scan_call_sites(analysis: &crate::pipeline::GraphAnalysis) -> Vec<CallSite> {
-    analysis
-        .extractions
-        .iter()
-        .flat_map(|file| file.call_sites.clone())
-        .collect()
+    let mut diagnostics = Vec::new();
+    scanner::scan_extractions(&analysis.extractions, &mut diagnostics)
 }
 
 /// Inject the edges of every MetaCall load call site and recompute the SCC
@@ -345,7 +339,8 @@ pub fn run_deploy(config: DeployConfig) -> Result<Vec<Diagnostic>, crate::Error>
     let (mut analysis, mut diagnostics) =
         crate::pipeline::analyze_graph(&config.root, snapshot_id, None)?;
 
-    let call_sites = scan_call_sites(&analysis);
+    let call_sites = scanner::scan_extractions(&analysis.extractions, &mut diagnostics);
+    client_call::apply_client_calls(&mut analysis, &call_sites, &config.root, &mut diagnostics);
     inject_load_edges(&mut analysis, &call_sites, &config, &mut diagnostics);
 
     diagnostics.extend(orphaned_config_diagnostics(&config.root, &call_sites));
@@ -699,8 +694,6 @@ mod tests {
             extractions: Vec::new(),
             scope: crate::graph::resolver::FlattenedScopeCache::default(),
             references: Vec::new(),
-            #[cfg(feature = "metacall-deploy")]
-            client_calls: Vec::new(),
         };
         let out = std::env::temp_dir().join("meta_ast_deploy_stage_cuts");
         let mut config = fixture_config("mixed/python_calls_js", &out);

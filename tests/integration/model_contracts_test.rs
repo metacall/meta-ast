@@ -59,13 +59,9 @@ fn file_extraction_is_constructed_through_one_constructor() {
         1,
         "exactly one constructor builds a file extraction"
     );
-    // Every gated field must be set inside that constructor. A gated field
-    // added to the struct but missed here would break the feature matrix.
-    let (feature, field) = ("metacall-deploy", "call_sites");
-    let marker = format!("#[cfg(feature = \"{feature}\")]\n            {field}:");
     assert!(
-        model.contains(&marker),
-        "the constructor must set the gated field {field}"
+        !model.contains("#[cfg(feature ="),
+        "model must stay free of feature gates"
     );
 }
 
@@ -77,9 +73,6 @@ fn gated_fields_start_empty() {
     assert!(extraction.references.is_empty());
     assert!(extraction.diagnostics.is_empty());
     assert_eq!(extraction.ast_node_count, 0);
-
-    #[cfg(feature = "metacall-deploy")]
-    assert!(extraction.call_sites.is_empty());
 }
 
 /// The public output records are closed for construction outside the crate, so

@@ -240,5 +240,37 @@ fn one_shot_and_incremental_agree_on_a_circular_pair() {
 #[cfg(feature = "metacall-deploy")]
 #[test]
 fn one_shot_and_incremental_agree_on_client_calls() {
-    assert_paths_agree(&fixture("mixed/client_call_mesh"));
+    let root = fixture("mixed/client_call_mesh");
+    let snapshot_id = SnapshotId::new(1).unwrap();
+    let (mut one_shot, mut one_shot_diagnostics) =
+        pipeline::analyze_graph(&root, snapshot_id, None).unwrap();
+    let one_shot_sites = meta_ast::deploy::scanner::scan_extractions(
+        &one_shot.extractions,
+        &mut one_shot_diagnostics,
+    );
+    meta_ast::deploy::client_call::apply_client_calls(
+        &mut one_shot,
+        &one_shot_sites,
+        &root,
+        &mut one_shot_diagnostics,
+    );
+
+    let mut state = WatchState::new();
+    let (mut incremental, _, mut incremental_diagnostics) =
+        incremental_reanalyze(&root, None, &mut state).unwrap();
+    let incremental_sites = meta_ast::deploy::scanner::scan_extractions(
+        &incremental.extractions,
+        &mut incremental_diagnostics,
+    );
+    meta_ast::deploy::client_call::apply_client_calls(
+        &mut incremental,
+        &incremental_sites,
+        &root,
+        &mut incremental_diagnostics,
+    );
+
+    assert_eq!(
+        observe(&one_shot, &one_shot_diagnostics),
+        observe(&incremental, &incremental_diagnostics),
+    );
 }

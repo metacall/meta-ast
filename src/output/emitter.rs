@@ -75,6 +75,7 @@ pub fn emit_graph(analysis: &GraphAnalysis, config: &EmitConfig) -> Result<(), c
 }
 
 /// Hand the written dashboard to the operating system's default browser.
+#[cfg(feature = "cli")]
 fn open_in_browser(path: &std::path::Path) -> Result<(), crate::Error> {
     // A file URL keeps a non-UTF-8 path intact. `to_string_lossy` would
     // replace the unencodable bytes, and the OS handler expects a URL.
@@ -94,6 +95,15 @@ fn open_in_browser(path: &std::path::Path) -> Result<(), crate::Error> {
             "cannot open the dashboard in a browser"
         ),
     }
+    Ok(())
+}
+
+#[cfg(not(feature = "cli"))]
+fn open_in_browser(path: &std::path::Path) -> Result<(), crate::Error> {
+    tracing::warn!(
+        path = %path.display(),
+        "opening the dashboard in a browser requires the cli feature"
+    );
     Ok(())
 }
 
@@ -198,8 +208,6 @@ mod tests {
             extractions: vec![],
             scope: crate::graph::resolver::FlattenedScopeCache::default(),
             references: Vec::new(),
-            #[cfg(feature = "metacall-deploy")]
-            client_calls: Vec::new(),
         };
 
         let config = EmitConfig {
@@ -234,8 +242,6 @@ mod tests {
             extractions: vec![],
             scope: crate::graph::resolver::FlattenedScopeCache::default(),
             references: Vec::new(),
-            #[cfg(feature = "metacall-deploy")]
-            client_calls: Vec::new(),
         };
 
         let config = EmitConfig {

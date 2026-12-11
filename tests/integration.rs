@@ -1,4 +1,5 @@
 mod integration {
+    #[cfg(feature = "cli")]
     mod cli_exit_test;
     mod dashboard_test;
     mod datagraph_test;
