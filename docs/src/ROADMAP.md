@@ -155,23 +155,22 @@ Exit gates:
 3. Resolver cache invalidation handles dynamic configuration updates. DONE
 4. `metacall/lsp` language server crate operational against `meta-ast` core library.
 
-## Phase 9 - Engine Refactoring & Graph Reuse [PLANNED]
+## Phase 9 - Engine Refactoring & Graph Reuse [PARTIAL]
 
 Goals:
 
 - Zero-allocation resolver dispatch: replace `Box<dyn ImportResolver>` trait objects with
-  an enum dispatch model (`Resolver`) to eliminate heap allocation during pipeline runs (issue #41).
+  an enum dispatch model (`ImportResolver`) to eliminate heap allocation during pipeline runs (issue #41). DONE (#139)
 - Language module deduplication: introduce declarative macros (`define_language_pack!`) to
-  eliminate repetitive spec and query boilerplate across language packs (issue #39).
-- Deploy pipeline modularization: extract `DeployOrchestrator` struct from `run_deploy`
-  for single-responsibility and independent step reuse by downstream tools (issue #40).
+  eliminate repetitive spec and query boilerplate across language packs (issue #39). DONE
+- Deploy pipeline modularization: staged helpers in `deploy/mod.rs` and post-pass extraction (`scan_extractions`, `apply_client_calls`); full `DeployOrchestrator` API remains open (issue #40).
 - Reusable graph visitor interfaces over `CodeGraph` for custom static analysis passes.
 
 Exit gates:
 
-1. Zero heap allocations during per-file import resolution dispatch.
-2. Language pack boilerplate reduced across Python, Ruby, C, C++, Rust, Go, JS, TS, and TSX.
-3. `DeployOrchestrator` exposes individual pipeline stages (scan, partition, cuts, manifests, mesh).
+1. Zero heap allocations during per-file import resolution dispatch. DONE
+2. Language pack boilerplate reduced across Python, Ruby, C, C++, Rust, Go, JS, TS, and TSX. DONE
+3. Individual deploy post-pass entry points (`scan_extractions`, `apply_client_calls`) usable independently; `DeployOrchestrator` struct deferred.
 
 ## Phase 10 - Polyglot Security & Taint Flow Analysis (SAST) [PLANNED]
 
