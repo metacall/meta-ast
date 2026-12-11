@@ -242,7 +242,21 @@ pub(crate) fn extract_with_spec<'a>(
 
     let mut result: Vec<_> = symbols_map.into_values().map(|(s, _)| s).collect();
     associate_docstrings(&mut result, source, tree, spec);
-    result.sort_by_key(|s| s.source_range.byte_start);
+    // tie-break same-start symbols so hash order never reaches ids or outputs
+    result.sort_by(|a, b| {
+        (
+            a.source_range.byte_start,
+            a.source_range.byte_end,
+            a.name.as_ref(),
+            a.kind.as_str(),
+        )
+            .cmp(&(
+                b.source_range.byte_start,
+                b.source_range.byte_end,
+                b.name.as_ref(),
+                b.kind.as_str(),
+            ))
+    });
     Ok((result, diagnostics))
 }
 

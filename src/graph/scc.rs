@@ -163,7 +163,7 @@ impl SccAnalysis {
 
     /// Check if two nodes are in the same SCC (mutually dependent).
     pub fn mutually_dependent(&self, a: NodeIndex, b: NodeIndex) -> bool {
-        self.component_of(a) == self.component_of(b)
+        matches!((self.component_of(a), self.component_of(b)), (Some(ca), Some(cb)) if ca == cb)
     }
 
     /// Returns true if any cycles exist in the graph.
@@ -477,5 +477,16 @@ mod tests {
             Some(&1),
             "the node whose only edge is ownership has no dependency"
         );
+    }
+
+    #[test]
+    fn absent_nodes_are_not_mutually_dependent() {
+        let mut graph = DiGraph::new();
+        let present = graph.add_node(make_symbol_node(1, "present", 0));
+        let analysis = SccAnalysis::analyze(&graph);
+        let absent_a = NodeIndex::new(99);
+        let absent_b = NodeIndex::new(100);
+        assert!(!analysis.mutually_dependent(absent_a, absent_b));
+        assert!(!analysis.mutually_dependent(present, absent_a));
     }
 }

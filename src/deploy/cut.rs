@@ -225,8 +225,8 @@ pub fn find_oversized_pod_cut(pod: &Pod, graph: &CodeGraph, max_size: usize) -> 
         let Some(dst_fid) = node_to_file_id(&g[v]) else {
             continue;
         };
-        // Only edges where both endpoints are in this pod.
-        if !files_set.contains(&src_fid) || !files_set.contains(&dst_fid) {
+        // skip self-loops: a single-file edge cannot split a pod
+        if !files_set.contains(&src_fid) || !files_set.contains(&dst_fid) || src_fid == dst_fid {
             continue;
         }
         let conf = weight.confidence;
@@ -413,5 +413,31 @@ mod tests {
             cut.annotation.cut_reason,
             CutReason::CrossLanguageScc
         ));
+    }
+
+    #[test]
+    fn oversized_pod_cut_ignores_single_file_self_loop() {
+        let mut graph = CodeGraph::new(SnapshotId::new(1).unwrap());
+        let a_id = FileId::new(1).unwrap();
+        let b_id = FileId::new(2).unwrap();
+        let a_idx = graph.add_node(NodeData::File(FileNode::new(
+            a_id,
+            PathBuf::from("a.py"),
+            LangId::Python,
+            SnapshotId::new(1).unwrap(),
+        )));
+        let b_idx = graph.add_node(NodeData::File(FileNode::new(
+            b_id,
+            PathBuf::from("b.py"),
+            LangId::Python,
+            SnapshotId::new(1).unwrap(),
+        )));
+        graph.add_edge_normalized(a_idx, a_idx, EdgeKind::Import, 0.2);
+        graph.add_edge_normalized(a_idx, b_idx, EdgeKind::Import, 0.8);
+
+        let partition = partition_into_pods(&graph);
+        let cut = find_oversized_pod_cut(&partition.pods[0], &graph, 1)
+            .expect("cross-file edge must be selected over self-loop");
+        assert_ne!(cut.annotation.from_file, cut.annotation.to_file);
     }
 }

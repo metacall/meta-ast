@@ -133,7 +133,7 @@ pub fn load_index(
                 reason: "the name is reserved or ends in a dot or a space",
             });
         }
-        if shards.contains_key(&record.shard) {
+        if shards.contains_key(&record.shard) || unreadable_shards.contains_key(&record.shard) {
             continue;
         }
         let path = dir.join(&record.shard);
@@ -205,25 +205,25 @@ pub fn load_index(
             );
             continue;
         }
-        let Ok(bytes) = std::fs::read(&absolute) else {
-            record_skip(
-                &mut stats,
-                &mut skips,
-                &record.path,
-                "the file cannot be read".to_string(),
-            );
-            continue;
-        };
-        if options.verify_content_hash
-            && ShardManifestRecord::compute_hash(&bytes) != record.content_hash
-        {
-            record_skip(
-                &mut stats,
-                &mut skips,
-                &record.path,
-                "the content hash does not match the manifest".to_string(),
-            );
-            continue;
+        if options.verify_content_hash {
+            let Ok(bytes) = std::fs::read(&absolute) else {
+                record_skip(
+                    &mut stats,
+                    &mut skips,
+                    &record.path,
+                    "the file cannot be read".to_string(),
+                );
+                continue;
+            };
+            if ShardManifestRecord::compute_hash(&bytes) != record.content_hash {
+                record_skip(
+                    &mut stats,
+                    &mut skips,
+                    &record.path,
+                    "the content hash does not match the manifest".to_string(),
+                );
+                continue;
+            }
         }
         let LoadedShard {
             file,

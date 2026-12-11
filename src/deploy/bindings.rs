@@ -10,7 +10,7 @@
 //! nested block is therefore invisible to a call outside that block, and a
 //! parameter list is visible inside the function that owns it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tree_sitter::{Node, Tree};
 
@@ -32,7 +32,7 @@ pub(crate) enum Decl {
 /// Names bound in one file, grouped by the container that binds them.
 #[derive(Debug, Default)]
 pub(crate) struct FileBindings {
-    containers: HashMap<usize, HashMap<String, Decl>>,
+    containers: HashMap<usize, BTreeMap<String, Decl>>,
 }
 
 impl FileBindings {
@@ -45,10 +45,10 @@ impl FileBindings {
         if matches!(id, LangId::C | LangId::Ruby) || !mentions_metacall(source) {
             return Self::default();
         }
-        let mut containers: HashMap<usize, HashMap<String, Decl>> = HashMap::new();
+        let mut containers: HashMap<usize, BTreeMap<String, Decl>> = HashMap::new();
         let mut stack = vec![tree.root_node()];
         while let Some(node) = stack.pop() {
-            let mut bound = HashMap::new();
+            let mut bound = BTreeMap::new();
             declarations(id, node, source, &mut bound);
             if !bound.is_empty() {
                 containers.insert(node.id(), bound);
@@ -96,7 +96,7 @@ fn mentions_metacall(source: &[u8]) -> bool {
 }
 
 /// Every name one container binds, from its direct children.
-fn declarations(id: LangId, container: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn declarations(id: LangId, container: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     match id {
         LangId::JavaScript | LangId::TypeScript | LangId::Tsx => {
             js_declarations(container, source, out)
@@ -271,7 +271,7 @@ fn pattern_names(node: Node<'_>, source: &[u8], out: &mut Vec<String>) {
 }
 
 /// Bind every name of a pattern to `Other`.
-fn bind_pattern(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn bind_pattern(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut names = Vec::new();
     pattern_names(node, source, &mut names);
     for name in names {
@@ -280,7 +280,7 @@ fn bind_pattern(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) 
 }
 
 /// Bind the `name` field of a declaration to `Other`.
-fn bind_name_field(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn bind_name_field(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     if let Some(name) = node.child_by_field_name("name") {
         out.insert(text(name, source).to_string(), Decl::Other);
     }
@@ -299,7 +299,7 @@ fn module_decl(owned: bool) -> Decl {
     if owned { Decl::Module } else { Decl::Other }
 }
 
-fn js_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn js_declarations(container: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         js_declare(child, source, out);
@@ -307,7 +307,7 @@ fn js_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<String,
 }
 
 /// One declaration-bearing node, or the declaration an `export` wraps.
-fn js_declare(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn js_declare(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     match node.kind() {
         "import_statement" => js_import_declarations(node, source, out),
         "lexical_declaration" | "variable_declaration" => {
@@ -362,7 +362,7 @@ fn js_declare(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
     }
 }
 
-fn js_import_declarations(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn js_import_declarations(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let Some(specifier) = node.child_by_field_name("source") else {
         return;
     };
@@ -406,7 +406,7 @@ fn js_import_declarations(node: Node<'_>, source: &[u8], out: &mut HashMap<Strin
     }
 }
 
-fn js_variable_declarations(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn js_variable_declarations(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut cursor = node.walk();
     for declarator in node.named_children(&mut cursor) {
         if declarator.kind() != "variable_declarator" {
@@ -461,7 +461,7 @@ fn js_variable_declarations(node: Node<'_>, source: &[u8], out: &mut HashMap<Str
     }
 }
 
-fn python_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn python_declarations(container: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         match child.kind() {
@@ -495,7 +495,7 @@ fn python_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<Str
     }
 }
 
-fn python_import_declarations(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn python_import_declarations(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match child.kind() {
@@ -521,7 +521,7 @@ fn python_import_declarations(node: Node<'_>, source: &[u8], out: &mut HashMap<S
     }
 }
 
-fn python_from_declarations(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn python_from_declarations(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let owned = node
         .child_by_field_name("module_name")
         .is_some_and(|module| is_metacall_module(text(module, source)));
@@ -558,7 +558,7 @@ fn leading_segment(value: &str) -> &str {
     value.split('.').next().unwrap_or(value)
 }
 
-fn go_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn go_declarations(container: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         match child.kind() {
@@ -640,7 +640,7 @@ fn package_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn rust_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn rust_declarations(container: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         match child.kind() {
@@ -679,7 +679,7 @@ fn rust_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<Strin
 
 /// `use metacall as mc`, `use metacall::load_from_file as load`, and the bare
 /// `use metacall::metacall` all bind a local name.
-fn rust_use_declarations(argument: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn rust_use_declarations(argument: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     if argument.kind() == "use_as_clause" {
         let Some(path) = argument.child_by_field_name("path") else {
             return;
@@ -725,7 +725,7 @@ fn leftmost_identifier(path: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-fn cpp_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn cpp_declarations(container: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     let mut cursor = container.walk();
     for child in container.named_children(&mut cursor) {
         match child.kind() {
@@ -782,7 +782,7 @@ fn cpp_declarations(container: Node<'_>, source: &[u8], out: &mut HashMap<String
 }
 
 /// Every name a C++ declarator introduces.
-fn declarator_names(node: Node<'_>, source: &[u8], out: &mut HashMap<String, Decl>) {
+fn declarator_names(node: Node<'_>, source: &[u8], out: &mut BTreeMap<String, Decl>) {
     if is_name_node(node.kind()) {
         out.insert(text(node, source).to_string(), Decl::Other);
         return;
