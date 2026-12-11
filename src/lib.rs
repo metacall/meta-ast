@@ -21,15 +21,16 @@ pub mod watch;
 pub mod deploy;
 
 pub use cache::{ExtractionCache, Fingerprint, fingerprint};
-pub use error::{Diagnostic, Error, Severity};
+pub use error::Error;
 pub use extractor::{
     ExtractOptions, ExtractionIdGenerators, ExtractionResult, InMemorySource, VersionedExtraction,
     extract_text_with_id_gen, extract_with_id_gen,
 };
 pub use input::detect_language;
-pub use language::{LangId, LanguageSpec};
+pub use language::LanguageSpec;
 pub use model::{
-    FileExtraction, Symbol, SymbolId, SymbolKind, UnresolvedImport, UnresolvedReference, Visibility,
+    Diagnostic, FileExtraction, LangId, Severity, Symbol, SymbolId, SymbolKind, UnresolvedImport,
+    UnresolvedReference, Visibility,
 };
 pub use reanalyze::{ChangeSet, Overlay, WatchState, incremental_reanalyze, reanalyze_extractions};
 
@@ -54,7 +55,7 @@ pub use output::shard::{
     is_writable_name, load_index, plan_shard_file_names, read_header, read_manifest, read_shard,
     restore_shard_edges, write_header, write_manifest, write_shard,
 };
-pub use pipeline::{GraphAnalysis, SnapshotMeta, snapshot_meta};
+pub use pipeline::GraphAnalysis;
 
 // Watch-mode re-exports
 #[cfg(feature = "watch")]

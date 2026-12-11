@@ -147,10 +147,3 @@ fn datagraph_export_json_roundtrip() {
         export.metadata.edge_count
     );
 }
-
-#[test]
-fn snapshot_meta_has_schema_version() {
-    let meta = meta_ast::pipeline::snapshot_meta(SnapshotId::new(42).unwrap());
-    assert_eq!(meta.id, SnapshotId::new(42).unwrap());
-    assert_eq!(meta.datagraph_schema_version, SCHEMA_VERSION);
-}

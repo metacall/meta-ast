@@ -15,7 +15,7 @@ use crate::model::SnapshotId;
 use crate::output::emitter::{EmitConfig, emit_graph, emit_inspect};
 
 /// Extract symbols and print or write the inspection document.
-pub fn inspect(args: InspectArgs) -> anyhow::Result<ExitCode> {
+pub fn inspect(args: InspectArgs) -> Result<ExitCode, crate::Error> {
     let languages = args.language.map(|language| [language]);
     let (files, mut discovery_diagnostics) = crate::input::discover_files_with_diagnostics(
         &args.path,
@@ -47,7 +47,7 @@ pub fn inspect(args: InspectArgs) -> anyhow::Result<ExitCode> {
 }
 
 /// Build the dependency graph, report its diagnostics and emit it.
-pub fn graph(args: GraphArgs) -> anyhow::Result<ExitCode> {
+pub fn graph(args: GraphArgs) -> Result<ExitCode, crate::Error> {
     #[cfg(feature = "watch")]
     if args.watch {
         return watch(&args);
@@ -74,7 +74,7 @@ pub fn graph(args: GraphArgs) -> anyhow::Result<ExitCode> {
 
 /// Scan for cross-language call sites and write the deployment manifests.
 #[cfg(feature = "metacall-deploy")]
-pub fn deploy(args: DeployArgs) -> anyhow::Result<ExitCode> {
+pub fn deploy(args: DeployArgs) -> Result<ExitCode, crate::Error> {
     let config = crate::deploy::DeployConfig {
         root: args.path,
         out: args.out,
@@ -100,21 +100,26 @@ fn default_dashboard_path(path: &Path) -> PathBuf {
 
 /// Watch the project and emit a fresh document on every rebuild.
 #[cfg(feature = "watch")]
-fn watch(args: &GraphArgs) -> anyhow::Result<ExitCode> {
+fn watch(args: &GraphArgs) -> Result<ExitCode, crate::Error> {
     let config = crate::watch::WatchConfig {
         debounce: std::time::Duration::from_millis(args.watch_debounce),
-        emit: EmitConfig::from(args),
-        fail_on: args.fail_on,
-        diagnostics: args.diagnostics,
         languages: args.language.map(|language| vec![language]),
     };
 
-    let emit = config.emit.clone();
-    crate::watch::run_watch(args.path.clone(), config, move |analysis, change_set| {
-        emit_graph(analysis, &emit)?;
-        log_rebuild(analysis, change_set);
-        Ok(())
-    })?;
+    let emit = EmitConfig::from(args);
+    let fail_on = args.fail_on;
+    let diag_format = args.diagnostics;
+    crate::watch::run_watch(
+        args.path.clone(),
+        config,
+        move |analysis, change_set, diagnostics| {
+            // report per tick before emitting; watch keeps running until stopped
+            let policy = report_diagnostics_with(diagnostics, fail_on, diag_format);
+            emit_graph(analysis, &emit)?;
+            log_rebuild(analysis, change_set);
+            policy
+        },
+    )?;
 
     Ok(ExitCode::SUCCESS)
 }
