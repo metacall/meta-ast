@@ -3,8 +3,8 @@
 //! Only the OS watcher lives behind the `watch` feature. The extraction cache
 //! and the incremental re-analysis loop are not feature gated:
 //!
-//! - [`crate::cache`]: BLAKE3 fingerprinting and extraction reuse.
-//! - [`crate::reanalyze`]: incremental diffing with buffer overlays.
+//! - [`crate::ExtractionCache`]: BLAKE3 fingerprinting and extraction reuse.
+//! - [`crate::incremental_reanalyze`]: incremental diffing with buffer overlays.
 //! - [`watcher`]: debounced `notify` watcher that drives re-analysis.
 //! - [`config`]: watcher configuration.
 
