@@ -35,9 +35,9 @@ Graph construction, scope cache building, Tarjan SCC, edge deduplication, and no
 
 | Benchmark | Median |
 |---|---|
-| scope_cache_build/64 | 368.92 µs |
-| scope_cache_build/256 | 3.9190 ms |
-| scope_cache_build/1024 | 58.865 ms |
+| scope_cache_build/64 | 168.53 µs |
+| scope_cache_build/256 | 772.52 µs |
+| scope_cache_build/1024 | 3.2752 ms |
 | graph_construction_linear/1000 | 434.46 µs |
 | scc_acyclic_chain/1000 | 81.886 µs |
 | scc_single_cycle/1000 | 52.584 µs |
