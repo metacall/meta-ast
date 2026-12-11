@@ -27,9 +27,6 @@ pub enum EdgeKind {
 
     /// Reference edge: Symbol references/uses another symbol.
     Reference,
-
-    /// Flow edge: DataNode def-use or dataflow relationship.
-    Flow,
 }
 
 /// Confidence ladder for scope-resolved edges.
@@ -57,17 +54,12 @@ pub const CONFIDENCE_CLIENT_MULTI_GLOBAL: f32 = 0.5;
 /// Computed function, tag, or script name.
 pub const CONFIDENCE_COMPUTED: f32 = 0.4;
 
-/// Dataflow def-use edge confidence.
-pub const CONFIDENCE_DEF_USE: f32 = 0.9;
-
 /// Coarse class of a confidence value. Exact ladder matching, no interpolation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConfidenceTier {
     /// Own file, or a direct same-language import, or a unique load-confirmed
     /// call.
     OwnOrDirect,
-    /// Definition-use edge.
-    DefUse,
     /// Transitive same-language import, or multiple load-confirmed calls.
     Transitive,
     /// Cross-language import, or a unique global call match.
@@ -88,8 +80,6 @@ pub enum ConfidenceTier {
 pub fn confidence_tier(confidence: f32) -> ConfidenceTier {
     if confidence == CONFIDENCE_OWN_OR_DIRECT || confidence == CONFIDENCE_CLIENT_UNIQUE_LOAD {
         ConfidenceTier::OwnOrDirect
-    } else if confidence == CONFIDENCE_DEF_USE {
-        ConfidenceTier::DefUse
     } else if confidence == CONFIDENCE_TRANSITIVE || confidence == CONFIDENCE_CLIENT_MULTI_LOAD {
         ConfidenceTier::Transitive
     } else if confidence == CONFIDENCE_CROSS_LANGUAGE
@@ -122,7 +112,6 @@ impl EdgeKind {
             EdgeKind::Ownership => "ownership",
             EdgeKind::Import => "import",
             EdgeKind::Reference => "reference",
-            EdgeKind::Flow => "flow",
         }
     }
 }
@@ -142,22 +131,18 @@ pub struct EdgeData {
     /// Confidence level for the edge resolution.
     /// Used for cross-language and best-effort resolution.
     pub confidence: f32,
-
-    /// Flow kind for dataflow edges (None for non-Flow edges).
-    pub flow_kind: Option<crate::model::FlowKind>,
 }
 
 impl EdgeData {
-    /// Creates a new edge with full confidence (1.0) and no flow kind.
+    /// Creates a new edge with full confidence (1.0).
     pub fn new(kind: EdgeKind) -> Self {
         Self {
             kind,
             confidence: 1.0,
-            flow_kind: None,
         }
     }
 
-    /// Creates a new edge with specified confidence and no flow kind.
+    /// Creates a new edge with specified confidence.
     ///
     /// Finite out-of-range values clamp into [0.0, 1.0]; non-finite values
     /// are kept so the output layer counts and normalizes them.
@@ -165,19 +150,6 @@ impl EdgeData {
         Self {
             kind,
             confidence: clamp_finite(confidence),
-            flow_kind: None,
-        }
-    }
-
-    /// Creates a Flow edge with a flow kind and confidence.
-    ///
-    /// Finite out-of-range values clamp into [0.0, 1.0]; non-finite values
-    /// are kept so the output layer counts and normalizes them.
-    pub fn flow(flow_kind: crate::model::FlowKind, confidence: f32) -> Self {
-        Self {
-            kind: EdgeKind::Flow,
-            confidence: clamp_finite(confidence),
-            flow_kind: Some(flow_kind),
         }
     }
 
@@ -187,21 +159,14 @@ impl EdgeData {
 
     /// Merges a repeated `(source, target, kind)` edge into this one.
     ///
-    /// The stronger finite confidence wins and the first flow kind is kept.
+    /// The stronger finite confidence wins.
     /// Non-finite input carries no signal: it never displaces a finite
     /// value, so the merge result does not depend on arrival order. An edge
     /// whose every input was non-finite keeps its value; the output layer
     /// counts and normalizes such edges. This is the only copy of the rule;
     /// every writer calls it.
-    pub(crate) fn merge_repeated(
-        &mut self,
-        confidence: f32,
-        flow_kind: Option<crate::model::FlowKind>,
-    ) {
+    pub(crate) fn merge_repeated(&mut self, confidence: f32) {
         self.confidence = finite_max(self.confidence, clamp_finite(confidence));
-        if self.flow_kind.is_none() {
-            self.flow_kind = flow_kind;
-        }
     }
 }
 
@@ -251,17 +216,6 @@ mod tests {
         assert_eq!(EdgeKind::Ownership.as_str(), "ownership");
         assert_eq!(EdgeKind::Import.as_str(), "import");
         assert_eq!(EdgeKind::Reference.as_str(), "reference");
-        assert_eq!(EdgeKind::Flow.as_str(), "flow");
-    }
-
-    #[test]
-    fn flow_edge_excluded_from_scc() {
-        assert!(!EdgeKind::Flow.participates_in_scc());
-    }
-
-    #[test]
-    fn flow_edge_not_cross_file() {
-        assert!(!EdgeKind::Flow.is_cross_file());
     }
 
     #[test]
@@ -301,7 +255,6 @@ mod tests {
         for (confidence, tier) in [
             (CONFIDENCE_OWN_OR_DIRECT, ConfidenceTier::OwnOrDirect),
             (CONFIDENCE_CLIENT_UNIQUE_LOAD, ConfidenceTier::OwnOrDirect),
-            (CONFIDENCE_DEF_USE, ConfidenceTier::DefUse),
             (CONFIDENCE_TRANSITIVE, ConfidenceTier::Transitive),
             (CONFIDENCE_CLIENT_MULTI_LOAD, ConfidenceTier::Transitive),
             (CONFIDENCE_CROSS_LANGUAGE, ConfidenceTier::CrossLanguage),
@@ -347,7 +300,7 @@ mod tests {
             (0.5, f32::NEG_INFINITY),
         ] {
             let mut edge = EdgeData::with_confidence(EdgeKind::Reference, first);
-            edge.merge_repeated(second, None);
+            edge.merge_repeated(second);
             assert_eq!(
                 edge.confidence, 0.5,
                 "an infinite input must not displace a finite value"
@@ -359,7 +312,7 @@ mod tests {
     fn merge_ignores_non_finite_input_in_either_order() {
         for (first, second) in [(f32::NAN, 0.5), (0.5, f32::NAN)] {
             let mut edge = EdgeData::with_confidence(EdgeKind::Reference, first);
-            edge.merge_repeated(second, None);
+            edge.merge_repeated(second);
             assert_eq!(
                 edge.confidence, 0.5,
                 "a non-finite input must not displace nor poison a finite value"
@@ -370,7 +323,7 @@ mod tests {
     #[test]
     fn merge_of_only_non_finite_input_keeps_the_value_for_the_output_counter() {
         let mut edge = EdgeData::with_confidence(EdgeKind::Reference, f32::NAN);
-        edge.merge_repeated(f32::NAN, None);
+        edge.merge_repeated(f32::NAN);
         assert!(
             !edge.confidence.is_finite(),
             "the output layer counts and normalizes such edges"

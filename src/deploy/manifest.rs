@@ -182,7 +182,6 @@ pub fn generate_pod_manifest(
                 crate::graph::EdgeKind::Import => "import".to_string(),
                 crate::graph::EdgeKind::Reference => "reference".to_string(),
                 crate::graph::EdgeKind::Ownership => "ownership".to_string(),
-                crate::graph::EdgeKind::Flow => "flow".to_string(),
             };
             let mut annotations = match (graph.file_node(ip.from_file), graph.file_node(ip.to_file))
             {

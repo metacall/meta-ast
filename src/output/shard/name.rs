@@ -19,14 +19,14 @@ const MAX_COMPONENT_BYTES: usize = 200;
 const LONG_COMPONENT_DIGEST: usize = 32;
 
 /// Path of the file that owns a node: the file itself, or the file that holds
-/// a symbol. `None` for an external node, a data node, or an unknown index.
+/// a symbol. `None` for an external node or an unknown index.
 pub(crate) fn node_owner_path(graph: &CodeGraph, node_index: NodeIndex) -> Option<&Path> {
     match graph.graph().node_weight(node_index)? {
         NodeData::File(file) => Some(file.path.as_path()),
         NodeData::Symbol(symbol) => graph
             .file_node(symbol.file_id)
             .map(|file| file.path.as_path()),
-        NodeData::External(_) | NodeData::Data(_) => None,
+        NodeData::External(_) => None,
     }
 }
 
@@ -85,7 +85,6 @@ impl StableNameIndex {
                     );
                     by_file.entry(symbol.file_id).or_default().push(index);
                 }
-                NodeData::Data(_) => {}
             }
         }
 

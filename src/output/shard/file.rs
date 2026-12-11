@@ -7,7 +7,7 @@ use petgraph::visit::EdgeRef;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Diagnostic;
-use crate::graph::{CodeGraph, NodeData};
+use crate::graph::CodeGraph;
 use crate::language::LangId;
 use crate::model::{
     FileExtraction, IdGenerator, SourceRange, Symbol, SymbolId, SymbolKind, UnresolvedImport,
@@ -22,7 +22,7 @@ use crate::output::shard::name::{StableNameIndex, node_owner_path, normalized_pa
 /// Version 5 stores the import specifier without its surrounding quotes and
 /// drops a specifier that is not valid UTF-8, so version 4 records no longer
 /// parse. Regenerate the index after an upgrade.
-pub const SHARD_SCHEMA_VERSION: u32 = 5;
+pub const SHARD_SCHEMA_VERSION: u32 = 6;
 
 /// A per-file shard record stored in `.meta-ast/shards/<n>.jsonl`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,25 +81,14 @@ impl ShardFile {
         }
         let names = StableNameIndex::new(graph)?;
         let symbols = extraction.symbols.iter().map(ShardSymbol::from).collect();
-        #[cfg(feature = "dataflow")]
-        let dropped_payload = dataflow_drop_diagnostic(extraction);
-        #[cfg(not(feature = "dataflow"))]
-        let dropped_payload: Option<Diagnostic> = None;
-        let diagnostics: Vec<Diagnostic> = extraction
-            .diagnostics
-            .iter()
-            .cloned()
-            .chain(dropped_payload)
-            .collect();
+        let diagnostics = extraction.diagnostics.clone();
         let mut edges = graph
             .graph()
             .edge_references()
             .filter(|edge| {
-                !matches!(graph.graph()[edge.source()], NodeData::Data(_))
-                    && !matches!(graph.graph()[edge.target()], NodeData::Data(_))
-                    && node_owner_path(graph, edge.source())
-                        .or_else(|| node_owner_path(graph, edge.target()))
-                        == Some(extraction.path.as_path())
+                node_owner_path(graph, edge.source())
+                    .or_else(|| node_owner_path(graph, edge.target()))
+                    == Some(extraction.path.as_path())
             })
             .map(|edge| {
                 let source_name = names
@@ -119,23 +108,15 @@ impl ShardFile {
                     target_name,
                     kind: edge.weight().kind.into(),
                     confidence: edge.weight().confidence,
-                    flow_kind: edge.weight().flow_kind.map(Into::into),
                 })
             })
             .collect::<Result<Vec<_>, ShardError>>()?;
         edges.sort_by(|left, right| {
-            (
-                &left.source_name,
-                &left.target_name,
-                left.kind,
-                left.flow_kind,
-            )
-                .cmp(&(
-                    &right.source_name,
-                    &right.target_name,
-                    right.kind,
-                    right.flow_kind,
-                ))
+            (&left.source_name, &left.target_name, left.kind).cmp(&(
+                &right.source_name,
+                &right.target_name,
+                right.kind,
+            ))
         });
         for (edge_index, edge) in edges.iter().enumerate() {
             validate_edge(edge, 1, edge_index)?;
@@ -187,26 +168,6 @@ impl ShardFile {
             edges: self.edges,
         })
     }
-}
-
-/// Warning for a dataflow payload that the shard schema cannot store.
-///
-/// Schema version 3 keeps symbols, imports, references and edges. A record
-/// with dataflow nodes or flow edges loses them on write, so the record says
-/// so instead of dropping them without a word.
-#[cfg(feature = "dataflow")]
-fn dataflow_drop_diagnostic(extraction: &FileExtraction) -> Option<Diagnostic> {
-    if extraction.data_nodes.is_empty() && extraction.flow_edges.is_empty() {
-        return None;
-    }
-    Some(Diagnostic {
-        path: extraction.path.clone(),
-        severity: crate::error::Severity::Warning,
-        message: format!(
-            "dataflow payload not persisted: shard schema version {SHARD_SCHEMA_VERSION} stores symbols and edges only"
-        ),
-        source_range: None,
-    })
 }
 
 impl From<&Symbol> for ShardSymbol {

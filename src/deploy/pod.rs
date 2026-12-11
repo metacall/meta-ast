@@ -56,7 +56,6 @@ pub(crate) fn node_to_file_id(node: &NodeData) -> Option<FileId> {
         NodeData::File(f) => Some(f.id),
         NodeData::Symbol(s) => Some(s.file_id),
         NodeData::External(_) => None,
-        NodeData::Data(_) => None,
     }
 }
 

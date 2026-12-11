@@ -2,8 +2,7 @@
 //!
 //! Construction proceeds in stages:
 //! 1. Ownership graph: files and their symbols
-//! 2. Dataflow nodes and edges (requires `--features dataflow`)
-//! 3. Dependency graph: imports and cross-file references
+//! 2. Dependency graph: imports and cross-file references
 //!
 //! The builder maintains index mappings from domain IDs (FileId, SymbolId)
 //! to petgraph `NodeIndex` for efficient lookups.
@@ -18,12 +17,8 @@ use crate::graph::CodeGraph;
 use crate::graph::edge::{
     CONFIDENCE_CROSS_LANGUAGE, CONFIDENCE_OWN_OR_DIRECT, EdgeData, EdgeKind, clamp_finite,
 };
-#[cfg(feature = "dataflow")]
-use crate::graph::node::DataGraphNode;
 use crate::graph::node::{ExternalNode, FileNode, NodeData, SymbolNode};
 use crate::language::LangId;
-#[cfg(feature = "dataflow")]
-use crate::model::DataNodeId;
 use crate::model::{FileId, IdGenerator, SnapshotId, Symbol, SymbolId};
 
 /// Builder for incremental graph construction from extraction results.
@@ -52,10 +47,6 @@ pub struct GraphBuilder {
 
     /// Map from external (raw path, language) to graph node index
     external_index: HashMap<(String, LangId), NodeIndex>,
-
-    /// Map from DataNodeId to graph node index
-    #[cfg(feature = "dataflow")]
-    data_to_index: HashMap<DataNodeId, NodeIndex>,
 }
 
 impl GraphBuilder {
@@ -70,8 +61,6 @@ impl GraphBuilder {
             snapshot_id,
             edge_index: HashMap::new(),
             external_index: HashMap::new(),
-            #[cfg(feature = "dataflow")]
-            data_to_index: HashMap::new(),
         }
     }
 
@@ -141,57 +130,6 @@ impl GraphBuilder {
         Ok(sym_idx)
     }
 
-    /// Adds a data-bearing node to the graph.
-    ///
-    /// Returns the NodeIndex for the data node. Idempotent: returns
-    /// the existing index if a data node with the same DataNodeId exists.
-    ///
-    /// When the data node has a `symbol_id` that resolves to an existing
-    /// SymbolNode in the graph, an Ownership edge is created from the
-    /// symbol to the data node.
-    #[cfg(feature = "dataflow")]
-    pub fn add_data_node(&mut self, data_node: &crate::model::DataNode) -> NodeIndex {
-        if let Some(&existing) = self.data_to_index.get(&data_node.id) {
-            return existing;
-        }
-        let node = DataGraphNode {
-            id: data_node.id,
-            symbol_id: data_node.symbol_id,
-            name: data_node.name.clone(),
-            scope: data_node.scope,
-            type_hint: data_node.type_hint.clone(),
-            source_range: data_node.source_range.clone(),
-        };
-        let idx = self.graph.add_node(NodeData::Data(node));
-        self.data_to_index.insert(data_node.id, idx);
-
-        if let Some(symbol_id) = data_node.symbol_id
-            && let Some(&sym_idx) = self.symbol_to_index.get(&symbol_id)
-        {
-            self.add_edge_internal(sym_idx, idx, EdgeKind::Ownership, 1.0);
-        }
-
-        idx
-    }
-
-    /// Adds a flow edge between two data nodes.
-    #[cfg(feature = "dataflow")]
-    pub fn add_flow_edge(
-        &mut self,
-        source: crate::model::DataNodeId,
-        target: crate::model::DataNodeId,
-        kind: crate::model::FlowKind,
-        confidence: f32,
-    ) {
-        let Some(&src_idx) = self.data_to_index.get(&source) else {
-            return;
-        };
-        let Some(&tgt_idx) = self.data_to_index.get(&target) else {
-            return;
-        };
-        self.add_edge_internal_with_flow(src_idx, tgt_idx, EdgeKind::Flow, confidence, Some(kind));
-    }
-
     /// Adds an import edge from one file to another.
     ///
     /// If the target file exists in the project, creates an import edge.
@@ -239,37 +177,22 @@ impl GraphBuilder {
         self.add_edge_internal(from_idx, to_idx, EdgeKind::Import, CONFIDENCE_OWN_OR_DIRECT);
     }
 
-    /// Internal edge addition with flow kind, respecting normalization.
-    #[cfg(feature = "dataflow")]
-    fn add_edge_internal_with_flow(
-        &mut self,
-        source: NodeIndex,
-        target: NodeIndex,
-        kind: EdgeKind,
-        confidence: f32,
-        flow_kind: Option<crate::model::FlowKind>,
-    ) {
-        self.insert_edge(source, target, kind, confidence, flow_kind);
-    }
-
     /// Adds an edge through the one normalization rule: a repeated triple
     /// merges into the existing edge.
-    fn insert_edge(
+    fn add_edge_internal(
         &mut self,
         source: NodeIndex,
         target: NodeIndex,
         kind: EdgeKind,
         confidence: f32,
-        flow_kind: Option<crate::model::FlowKind>,
     ) {
         let confidence = clamp_finite(confidence);
         let key = (source, target, kind);
         if let Some(&edge_idx) = self.edge_index.get(&key) {
-            self.graph[edge_idx].merge_repeated(confidence, flow_kind);
+            self.graph[edge_idx].merge_repeated(confidence);
             return;
         }
-        let mut edge_data = EdgeData::with_confidence(kind, confidence);
-        edge_data.flow_kind = flow_kind;
+        let edge_data = EdgeData::with_confidence(kind, confidence);
         let edge_idx = self.graph.add_edge(source, target, edge_data);
         self.edge_index.insert(key, edge_idx);
     }
@@ -288,20 +211,6 @@ impl GraphBuilder {
         };
 
         self.add_edge_internal(from_idx, to_idx, EdgeKind::Reference, confidence);
-    }
-
-    /// Internal method to add an edge with deduplication and confidence.
-    ///
-    /// If a duplicate `(source, target, kind)` already exists, the existing
-    /// edge's confidence is bumped to `max(existing, new)` - never reduced.
-    fn add_edge_internal(
-        &mut self,
-        source: NodeIndex,
-        target: NodeIndex,
-        kind: EdgeKind,
-        confidence: f32,
-    ) {
-        self.insert_edge(source, target, kind, confidence, None);
     }
 
     /// Returns the FileId for a given file path, if registered.
@@ -422,8 +331,6 @@ impl GraphBuilder {
 
         register_files(&mut builder, extractions);
         register_symbols(&mut builder, extractions, diagnostics);
-        #[cfg(feature = "dataflow")]
-        register_dataflow(&mut builder, extractions);
 
         let path_to_file_id = path_to_file_id(&builder, extractions);
         let import_bindings = resolve_imports(
@@ -514,31 +421,6 @@ fn register_symbols<F>(
                     source_range: None,
                 });
             }
-        }
-    }
-}
-
-/// Registers data nodes first, then the flow edges that reference them.
-#[cfg(feature = "dataflow")]
-fn register_dataflow<F>(builder: &mut GraphBuilder, extractions: &[F])
-where
-    F: std::borrow::Borrow<crate::model::FileExtraction> + Sync,
-{
-    for file in extractions {
-        let file = file.borrow();
-        for data_node in &file.data_nodes {
-            builder.add_data_node(data_node);
-        }
-    }
-    for file in extractions {
-        let file = file.borrow();
-        for flow_edge in &file.flow_edges {
-            builder.add_flow_edge(
-                flow_edge.source,
-                flow_edge.target,
-                flow_edge.kind,
-                flow_edge.confidence,
-            );
         }
     }
 }
@@ -1015,55 +897,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "dataflow")]
-    #[test]
-    fn add_data_node_creates_ownership_edge_to_symbol() {
-        use crate::model::{DataNode, DataNodeId, DataScope};
-        let mut builder = GraphBuilder::new(SnapshotId::new(1).unwrap());
-        let file_path = PathBuf::from("test.rs");
-        let _file_id = builder.add_file(file_path.clone(), LangId::Rust);
-        let sym = Symbol {
-            id: SymbolId::new(1).unwrap(),
-            name: "my_fn".into(),
-            kind: SymbolKind::Function,
-            language: LangId::Rust,
-            file_path,
-            source_range: test_source_range(),
-            name_range: None,
-            visibility: Some(Visibility::Public),
-            signature: None,
-            docstring: None,
-            is_async: false,
-        };
-        let sym_idx = builder.add_symbol(&sym).unwrap();
-
-        let data = DataNode {
-            id: DataNodeId::new(1).unwrap(),
-            symbol_id: Some(SymbolId::new(1).unwrap()),
-            name: Some("x".into()),
-            scope: DataScope::Local,
-            type_hint: Some("i32".into()),
-            source_range: test_source_range(),
-        };
-        builder.add_data_node(&data);
-
-        let graph = builder.build();
-        let ownership_edges: Vec<_> = graph.edges_of_kind(EdgeKind::Ownership).collect();
-        assert_eq!(
-            ownership_edges.len(),
-            2,
-            "expected file→symbol and symbol→data ownership edges"
-        );
-
-        let data_ownership_edges: Vec<_> = ownership_edges
-            .into_iter()
-            .filter(|(src, _)| *src == sym_idx)
-            .collect();
-        assert!(
-            !data_ownership_edges.is_empty(),
-            "expected symbol→data ownership edge"
-        );
-    }
     /// Stage: registration. Files first, then each symbol owns its file node.
     #[test]
     fn registration_stage_adds_files_and_symbol_ownership() {
@@ -1080,32 +913,6 @@ mod tests {
         assert!(diagnostics.is_empty());
         assert_eq!(builder.node_count(), 2, "one file node and one symbol node");
         assert_eq!(builder.edge_count(), 1, "the symbol owns its file");
-    }
-
-    /// Stage: dataflow. Nodes are registered before the edges that join them.
-    #[cfg(feature = "dataflow")]
-    #[test]
-    fn dataflow_stage_registers_nodes_and_flow_edges() {
-        use crate::model::{DataNodeId, FileExtraction, FlowEdge, FlowKind};
-        let mut file = FileExtraction::empty(PathBuf::from("/proj/a.py"), LangId::Python);
-        file.symbols = vec![symbol_for(1, "alpha", std::path::Path::new("/proj/a.py"))];
-        file.data_nodes = vec![data_node(1, "x"), data_node(2, "y")];
-        file.flow_edges = vec![FlowEdge {
-            source: DataNodeId::new(1).unwrap(),
-            target: DataNodeId::new(2).unwrap(),
-            kind: FlowKind::Argument,
-            confidence: 0.8,
-        }];
-        let extractions = vec![file];
-
-        let mut builder = GraphBuilder::new(SnapshotId::new(1).unwrap());
-        register_files(&mut builder, &extractions);
-        register_symbols(&mut builder, &extractions, &mut Vec::new());
-        register_dataflow(&mut builder, &extractions);
-
-        assert_eq!(builder.node_count(), 4, "file, symbol and two data nodes");
-        let graph = builder.build();
-        assert_eq!(graph.edges_of_kind(EdgeKind::Flow).count(), 1);
     }
 
     /// Stage: imports. A project import joins two files, an unresolved
@@ -1350,19 +1157,6 @@ mod tests {
             symbol: None,
             star: false,
             range: test_source_range(),
-        }
-    }
-
-    #[cfg(feature = "dataflow")]
-    fn data_node(id: u32, name: &str) -> crate::model::DataNode {
-        use crate::model::{DataNodeId, DataScope};
-        crate::model::DataNode {
-            id: DataNodeId::new(id).unwrap(),
-            symbol_id: None,
-            name: Some(name.to_string()),
-            scope: DataScope::Local,
-            type_hint: None,
-            source_range: test_source_range(),
         }
     }
 }

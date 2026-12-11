@@ -41,9 +41,7 @@ use std::collections::HashMap;
 
 pub use builder::{AnalysisParts, GraphBuilder};
 pub use edge::{ConfidenceTier, EdgeData, EdgeKind, confidence_tier};
-pub use node::{
-    DataGraphNode, ExternalClassification, ExternalNode, FileNode, NodeData, SymbolNode,
-};
+pub use node::{ExternalClassification, ExternalNode, FileNode, NodeData, SymbolNode};
 pub use scc::{DeployabilityHint, Scc, SccAnalysis};
 
 use edge::clamp_finite;
@@ -123,7 +121,7 @@ impl CodeGraph {
     /// returns the existing index instead of orphaning a node.
     ///
     /// File and symbol nodes register by their id, external nodes by raw
-    /// path and language. Data nodes need no registration.
+    /// path and language.
     pub fn add_node(&mut self, node: NodeData) -> NodeIndex {
         match &node {
             NodeData::File(file) => {
@@ -144,7 +142,6 @@ impl CodeGraph {
                     return idx;
                 }
             }
-            NodeData::Data(_) => {}
         }
         let idx = self.graph.add_node(node);
         match &self.graph[idx] {
@@ -158,7 +155,6 @@ impl CodeGraph {
                 self.external_index
                     .insert((external.raw_path.clone(), external.language), idx);
             }
-            NodeData::Data(_) => {}
         }
         idx
     }
@@ -246,36 +242,15 @@ impl CodeGraph {
         kind: EdgeKind,
         confidence: f32,
     ) {
-        self.add_edge_normalized_with_flow(source, target, kind, confidence, None);
-    }
-
-    /// Adds a Flow edge with a specific flow kind, normalizing duplicates by
-    /// max-merging confidence (same (src, dst, Flow) triple). When a duplicate
-    /// edge exists, the first non-None `flow_kind` is preserved. The lookup is
-    /// O(1) via the dedup index.
-    pub fn add_edge_normalized_with_flow(
-        &mut self,
-        source: NodeIndex,
-        target: NodeIndex,
-        kind: EdgeKind,
-        confidence: f32,
-        flow_kind: Option<crate::model::FlowKind>,
-    ) {
         let confidence = clamp_finite(confidence);
         let key = (source, target, kind);
         if let Some(&edge_idx) = self.edge_index.get(&key) {
-            self.graph[edge_idx].merge_repeated(confidence, flow_kind);
+            self.graph[edge_idx].merge_repeated(confidence);
             return;
         }
-        let edge_idx = self.graph.add_edge(
-            source,
-            target,
-            EdgeData {
-                kind,
-                confidence,
-                flow_kind,
-            },
-        );
+        let edge_idx = self
+            .graph
+            .add_edge(source, target, EdgeData { kind, confidence });
         self.edge_index.insert(key, edge_idx);
     }
 
@@ -584,36 +559,6 @@ mod tests {
             "Expected 1 Reference edge, but found {ref_count}"
         );
         assert_eq!(graph.edge_count(), 2);
-    }
-
-    #[test]
-    fn add_edge_normalized_with_flow_preserves_first_flow_kind() {
-        use crate::model::{DataNodeId, DataScope, FlowKind};
-        let mut graph = CodeGraph::new(SnapshotId::new(1).unwrap());
-        let n1 = graph.add_node(NodeData::Data(DataGraphNode {
-            id: DataNodeId::new(1).unwrap(),
-            symbol_id: None,
-            name: Some("x".into()),
-            scope: DataScope::Local,
-            type_hint: None,
-            source_range: test_range(),
-        }));
-        let n2 = graph.add_node(NodeData::Data(DataGraphNode {
-            id: DataNodeId::new(2).unwrap(),
-            symbol_id: None,
-            name: Some("y".into()),
-            scope: DataScope::Local,
-            type_hint: None,
-            source_range: test_range(),
-        }));
-
-        graph.add_edge_normalized_with_flow(n1, n2, EdgeKind::Flow, 0.9, Some(FlowKind::DefUse));
-        graph.add_edge_normalized_with_flow(n1, n2, EdgeKind::Flow, 0.8, Some(FlowKind::Argument));
-
-        assert_eq!(graph.edge_count(), 1);
-        let edge = graph.graph().edges_connecting(n1, n2).next().unwrap();
-        assert_eq!(edge.weight().flow_kind, Some(FlowKind::DefUse));
-        assert_eq!(edge.weight().confidence, 0.9);
     }
 
     #[test]
