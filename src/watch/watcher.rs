@@ -147,14 +147,17 @@ fn batch_requires_tick(batch: &DebouncedEventBatch, languages: Option<&[LangId]>
     }
 }
 
-/// Whether any path names a source file of a wanted language.
+/// Whether any path names an input to discovery or a source of a wanted language.
 fn has_relevant_path<'a>(
     paths: impl Iterator<Item = &'a Path>,
     languages: Option<&[LangId]>,
 ) -> bool {
     paths.into_iter().any(|path| {
-        input::detect_language(path)
-            .is_some_and(|lang| languages.is_none_or(|langs| langs.contains(&lang)))
+        path.ends_with(".ignore")
+            || path.ends_with(".gitignore")
+            || path.ends_with(".git/info/exclude")
+            || input::detect_language(path)
+                .is_some_and(|lang| languages.is_none_or(|langs| langs.contains(&lang)))
     })
 }
 
@@ -189,6 +192,21 @@ mod tests {
 
         let empty = event_batch(&[Path::new("/tmp/project")]);
         assert!(!batch_requires_tick(&empty, None));
+    }
+
+    #[test]
+    fn ignore_file_events_trigger_reanalysis_with_a_language_filter() {
+        let relevant = [
+            "/tmp/project/.ignore",
+            "/tmp/project/src/.gitignore",
+            "/tmp/project/.git/info/exclude",
+            "/tmp/project/src/exclude",
+        ]
+        .map(|path| {
+            let batch = event_batch(&[Path::new(path)]);
+            batch_requires_tick(&batch, Some(&[LangId::Python]))
+        });
+        assert_eq!(relevant, [true, true, true, false]);
     }
 
     #[test]
