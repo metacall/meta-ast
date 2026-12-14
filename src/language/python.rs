@@ -82,12 +82,12 @@ define_language_pack!(
   "async"? @async
   name: (identifier) @name
   parameters: (parameters) @signature
-  body: (block (expression_statement (string) @docstring)?)
+  body: (block . (comment)* . (expression_statement (string) @docstring)?)
 ) @kind.function
 
 (class_definition
   name: (identifier) @name
-  body: (block (expression_statement (string) @docstring)?)
+  body: (block . (comment)* . (expression_statement (string) @docstring)?)
 ) @kind.class
 
 (decorated_definition
@@ -96,11 +96,11 @@ define_language_pack!(
       "async"? @async
       name: (identifier) @name
       parameters: (parameters) @signature
-      body: (block (expression_statement (string) @docstring)?)
+      body: (block . (comment)* . (expression_statement (string) @docstring)?)
     ) @kind.function
     (class_definition
       name: (identifier) @name
-      body: (block (expression_statement (string) @docstring)?)
+      body: (block . (comment)* . (expression_statement (string) @docstring)?)
     ) @kind.class
   ]
 )
@@ -183,6 +183,34 @@ define_language_pack!(
                 let symbols = extract_symbols_for(LangId::Python, &tree, src);
                 assert_eq!(symbols.len(), 1);
                 assert_eq!(symbols[0].docstring.as_deref(), Some("Say hello."));
+            }
+
+            #[test]
+            fn extracts_only_the_first_statement_as_a_docstring() {
+                let src = br#"@decorate
+def worker():
+    run()
+    'not a docstring'
+
+class Example:
+    value = 1
+    'also not a docstring'
+
+def documented():
+    # leading comment
+    'real docstring'
+    'another string'
+"#;
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Python, &tree, src);
+                for (name, expected) in [
+                    ("worker", None),
+                    ("Example", None),
+                    ("documented", Some("real docstring")),
+                ] {
+                    let symbol = symbols.iter().find(|symbol| symbol.name == name).unwrap();
+                    assert_eq!(symbol.docstring.as_deref(), expected, "{name}");
+                }
             }
 
             #[test]
