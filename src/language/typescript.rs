@@ -77,7 +77,10 @@ pub(crate) const TS_FAMILY_QUERY: &str = r#"
   name: (identifier) @name
   value: (arrow_function
     "async"? @async
-    parameters: (formal_parameters) @signature)
+    [
+      parameter: (identifier)
+      parameters: (formal_parameters)
+    ] @signature)
 ) @kind.function
 
 (variable_declarator

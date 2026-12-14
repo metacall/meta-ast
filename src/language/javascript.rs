@@ -85,7 +85,10 @@ define_language_pack!(
   name: (identifier) @name
   value: (arrow_function
     "async"? @async
-    parameters: (formal_parameters) @signature)
+    [
+      parameter: (identifier)
+      parameters: (formal_parameters)
+    ] @signature)
 ) @kind.function
 
 (variable_declarator

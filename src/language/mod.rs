@@ -210,6 +210,28 @@ mod tests {
     }
 
     #[test]
+    fn extracts_arrow_functions_with_an_unparenthesized_parameter() {
+        use crate::model::SymbolKind;
+
+        let source = b"export const normalize = async value => value.trim();";
+        let mut parser = tree_sitter::Parser::new();
+        let languages = [LangId::JavaScript, LangId::TypeScript, LangId::Tsx];
+        let extracted = languages.map(|lang| {
+            parser.set_language(&grammar_for(lang)).unwrap();
+            let tree = parser.parse(source, None).unwrap();
+            let symbols = extract_symbols_for(lang, &tree, source);
+            symbols.iter().any(|symbol| {
+                symbol.name == "normalize"
+                    && symbol.kind == SymbolKind::Function
+                    && symbol.signature.as_deref() == Some("value")
+                    && symbol.is_async
+                    && symbol.visibility == Some(Visibility::Public)
+            })
+        });
+        assert_eq!(extracted, [true; 3], "{languages:?}");
+    }
+
+    #[test]
     fn spec_for_returns_spec_with_matching_extensions() {
         let python_spec = spec_for(LangId::Python);
         assert!(python_spec.extensions.contains(&"py"));
