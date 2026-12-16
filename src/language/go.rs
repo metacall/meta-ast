@@ -94,7 +94,7 @@ define_language_pack!(
 ) @kind.type_alias
 
 (const_spec
-  name: (identifier) @name
+  (identifier) @name
 ) @kind.constant
 
 (var_spec
@@ -212,6 +212,28 @@ define_language_pack!(
                 assert_eq!(imports.len(), 2, "expected 2 import records for fmt and os");
                 assert_eq!(imports[0].import_specifier, "fmt");
                 assert_eq!(imports[1].import_specifier, "os");
+            }
+
+            #[test]
+            fn go_multi_name_var_declaration_keeps_every_name() {
+                let src = b"package main\n\nvar A, B, C int\n";
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                let names: Vec<_> = symbols.iter().map(|s| s.name.to_string()).collect();
+                for want in ["A", "B", "C"] {
+                    assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
+                }
+            }
+
+            #[test]
+            fn go_multi_name_const_declaration_keeps_every_name() {
+                let src = b"package main\n\nconst D, E = 1, 2\n";
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                let names: Vec<_> = symbols.iter().map(|s| s.name.to_string()).collect();
+                for want in ["D", "E"] {
+                    assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
+                }
             }
 
             #[test]
