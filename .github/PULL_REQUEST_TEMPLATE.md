@@ -7,9 +7,15 @@
   Branch: type/description, e.g. feat/fm-export-data-augmentation.
 -->
 
+## Linked issue
+
+<!-- Reference an open issue labeled `ready` or `good first issue` (stacked PRs inherit from their parent PR). -->
+
+Closes #NNN
+
 ## Summary
 
-<!-- What this PR does and why it exists. Link the issue: Closes #NNN. -->
+<!-- What this PR does and why it exists. -->
 
 ## Type of change
 
