@@ -12,6 +12,7 @@
 - `benchmark.yml` - criterion benchmarks and trend tracking (uploads raw reports as artifacts).
 - `docs.yml` - rustdoc build (deny warnings) and mdbook site publication to GitHub Pages.
 - `release.yml` - tag-driven release and package publication with changelog generation.
+- `pr-issue-gate.yml` - metadata-only `pull_request_target` gate running `assets/pr-issue-gate.mjs`, `issues: [labeled]` re-check, and daily 7-day sweep requiring a linked open `ready` (or `good first issue`) issue; exempts maintainers, collaborators, `.github/pr-gate-allowlist.txt`, drafts, and `gate/override` PRs, controlled by `vars.PR_GATE_MODE` (`observe` default, `enforce` to enable auto-close).
 
 ## 3. Quality gates
 

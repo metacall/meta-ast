@@ -165,7 +165,11 @@ Types seen in history: `feat`, `fix`, `refactor`, `docs`, `chore`, `test`, `ci`,
 
 ## Pull requests
 
+Open an issue first (or pick an existing open issue labeled `ready` or `good first issue`) so a maintainer can agree on scope and add the `ready` label before you open a PR.
+
 Work on a branch off `main`, then open a PR against `main`. Branch names in this project use a `type/description` prefix, for example `feat/fm-export-data-augmentation` or `perf/opt_id`.
+
+Link the approved issue in the PR body (`Closes #NNN`); stacked PRs targeting another PR branch inherit the linked issue from their parent PR. Non-draft PRs without a linked `ready` (or `good first issue`) issue receive `needs-approved-issue` and one explanatory comment, and are closed after 7 days unless an approved issue is linked, a maintainer reviews the PR, or `gate/override` is added. Maintainers, repository collaborators, drafts, and accounts listed in `.github/pr-gate-allowlist.txt` are exempt.
 
 Describe the change briefly: what it does, why it exists, and how you tested it. If it changes a public contract, point at the doc you updated (see the documentation section below).
 
@@ -185,7 +189,7 @@ What happens after you open it:
 
 ## Reporting bugs and ideas
 
-Open an issue on GitHub. Include the command you ran, the output, and what you expected. For extraction or graph bugs, a small fixture that reproduces the problem helps a lot, because every language test is fixture-driven. Feature ideas that change the pipeline or output contract go through the RFC process in `docs/rfcs/`; everything else is a normal issue.
+Open an issue on GitHub. Include the command you ran, the output, and what you expected. For extraction or graph bugs, a small fixture that reproduces the problem helps a lot, because every language test is fixture-driven. Feature ideas that change the pipeline or output contract go through the RFC process in `docs/rfcs/`; everything else is a normal issue. Once scope is agreed, a maintainer adds `ready` so a PR can be opened against the issue.
 
 ## Project structure
 

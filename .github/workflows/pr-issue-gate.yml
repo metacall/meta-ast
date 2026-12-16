@@ -1,0 +1,53 @@
+name: pr-issue-gate
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+      - labeled
+      - unlabeled
+  issues:
+    types:
+      - labeled
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-issue-gate-${{ github.event.pull_request.number || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  pr-gate:
+    name: PR approved-issue gate
+    runs-on: ubuntu-latest
+    if: github.event_name != 'issues' || github.event.label.name == 'ready' || github.event.label.name == 'good first issue'
+    steps:
+      - name: Checkout gate script and allowlist
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            assets/pr-issue-gate.mjs
+            .github/pr-gate-allowlist.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Run PR issue gate
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_GATE_MODE: ${{ vars.PR_GATE_MODE || 'observe' }}
+        with:
+          script: |
+            const { pathToFileURL } = await import('node:url');
+            const { runGate } = await import(pathToFileURL('assets/pr-issue-gate.mjs').href);
+            await runGate({ github, context, core, mode: process.env.PR_GATE_MODE });

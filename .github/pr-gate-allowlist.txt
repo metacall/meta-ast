@@ -1,0 +1,10 @@
+# Trusted external contributors and automation bots exempt from the PR issue gate.
+#
+# Repository OWNER, MEMBER, and COLLABORATOR accounts are already exempt via
+# GitHub's author_association field and do not need to be listed here.
+#
+# Format: one GitHub username per line (matched case-insensitively).
+# Lines starting with # and blank lines are ignored.
+
+dependabot[bot]
+renovate[bot]
