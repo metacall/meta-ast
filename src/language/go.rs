@@ -214,15 +214,35 @@ define_language_pack!(
                 assert_eq!(imports[1].import_specifier, "os");
             }
 
+            use crate::language::RawSymbol;
+
+            fn name_starts(symbols: &[RawSymbol<'_>]) -> Vec<usize> {
+                symbols
+                    .iter()
+                    .map(|s| s.name_range.as_ref().expect("every symbol keeps a name range").byte_start)
+                    .collect()
+            }
+
             #[test]
             fn go_multi_name_var_declaration_keeps_every_name() {
                 let src = b"package main\n\nvar A, B, C int\n";
                 let tree = parse(src);
                 let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                assert_eq!(symbols.len(), 3, "one symbol per name: {symbols:?}");
                 let names: Vec<_> = symbols.iter().map(|s| s.name.to_string()).collect();
-                for want in ["A", "B", "C"] {
-                    assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
+                assert_eq!(names, vec!["A", "B", "C"]);
+                for symbol in &symbols {
+                    assert_eq!(
+                        symbol.kind,
+                        SymbolKind::Object,
+                        "var declares objects: {:?}",
+                        symbol.kind
+                    );
                 }
+                let mut starts = name_starts(&symbols);
+                starts.sort_unstable();
+                starts.dedup();
+                assert_eq!(starts.len(), 3, "name ranges must be distinct");
             }
 
             #[test]
@@ -230,10 +250,50 @@ define_language_pack!(
                 let src = b"package main\n\nconst D, E = 1, 2\n";
                 let tree = parse(src);
                 let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                assert_eq!(symbols.len(), 2, "one symbol per name: {symbols:?}");
                 let names: Vec<_> = symbols.iter().map(|s| s.name.to_string()).collect();
-                for want in ["D", "E"] {
-                    assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
+                assert_eq!(names, vec!["D", "E"]);
+                for symbol in &symbols {
+                    assert_eq!(
+                        symbol.kind,
+                        SymbolKind::Constant,
+                        "const declares constants: {:?}",
+                        symbol.kind
+                    );
                 }
+                let mut starts = name_starts(&symbols);
+                starts.sort_unstable();
+                starts.dedup();
+                assert_eq!(starts.len(), 2, "name ranges must be distinct");
+            }
+
+            #[test]
+            fn go_multi_name_declarations_do_not_capture_rhs_identifiers() {
+                let src = b"package main\n\nconst (\n\tA = iota\n\tB\n)\n\nconst C, D = X, Y\n";
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                let names: Vec<_> = symbols.iter().map(|s| s.name.to_string()).collect();
+                assert_eq!(
+                    names,
+                    vec!["A", "B", "C", "D"],
+                    "only the declared names, never iota or the values: {names:?}"
+                );
+            }
+
+            #[test]
+            fn go_multi_name_var_declaration_keeps_visibility_per_name() {
+                let src = b"package main\n\nvar A, b int\n";
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                assert_eq!(symbols.len(), 2, "one symbol per name: {symbols:?}");
+                let exported = symbols.iter().find(|s| s.name == "A").expect("A");
+                let unexported = symbols.iter().find(|s| s.name == "b").expect("b");
+                assert_eq!(
+                    exported.visibility,
+                    Some(crate::model::Visibility::Public),
+                    "A is exported"
+                );
+                assert_eq!(unexported.visibility, None, "b is not exported");
             }
 
             #[test]
