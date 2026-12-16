@@ -115,6 +115,7 @@ pub(crate) fn extract_with_spec<'a>(
         let mut visibility: Option<Visibility> = None;
         let mut primary_node: Option<tree_sitter::Node<'a>> = None;
         let mut name_range: Option<SourceRange> = None;
+        let mut name_node_id: Option<usize> = None;
 
         let capture_count = m.captures().len();
 
@@ -125,6 +126,7 @@ pub(crate) fn extract_with_spec<'a>(
                     Ok(text) => {
                         name = Some(std::borrow::Cow::Borrowed(text));
                         name_range = Some(source_range_from_node(&capture.node));
+                        name_node_id = Some(capture.node.id());
                     }
                     Err(_) => diagnostics.push(undecodable(
                         file_path,
@@ -184,7 +186,11 @@ pub(crate) fn extract_with_spec<'a>(
         }
 
         if let (Some(name), Some(mut kind), Some(node)) = (name, kind, primary_node) {
-            let node_id = node.id();
+            // Key the symbol by its name node. A declaration that introduces several
+            // names, such as Go's `var a, b int`, produces one match per name with the
+            // same primary node, and keying on the primary node collapsed them into a
+            // single symbol.
+            let node_id = name_node_id.unwrap_or_else(|| node.id());
 
             if kind == SymbolKind::Function {
                 let mut parent = node.parent();
