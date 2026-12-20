@@ -32,22 +32,41 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'issues' || github.event.label.name == 'ready' || github.event.label.name == 'good first issue'
     steps:
-      - name: Checkout gate script and allowlist
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: |
-            assets/pr-issue-gate.mjs
-            .github/pr-gate-allowlist.txt
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
       - name: Run PR issue gate
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_GATE_MODE: ${{ vars.PR_GATE_MODE || 'observe' }}
         with:
           script: |
+            const fs = await import('node:fs');
+            const os = await import('node:os');
+            const path = await import('node:path');
             const { pathToFileURL } = await import('node:url');
-            const { runGate } = await import(pathToFileURL('assets/pr-issue-gate.mjs').href);
-            await runGate({ github, context, core, mode: process.env.PR_GATE_MODE });
+
+            const { owner, repo } = context.repo;
+            const ref =
+              context.payload.repository?.default_branch ||
+              (await github.rest.repos.get({ owner, repo })).data.default_branch;
+
+            async function fetchText(filePath, required = true) {
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path: filePath, ref });
+                return Buffer.from(data.content, 'base64').toString('utf8');
+              } catch (err) {
+                if (!required && err.status === 404) return null;
+                throw err;
+              }
+            }
+
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-gate-'));
+            const scriptPath = path.join(tmp, 'pr-issue-gate.mjs');
+            const allowlistPath = path.join(tmp, 'pr-gate-allowlist.txt');
+            try {
+              fs.writeFileSync(scriptPath, await fetchText('assets/pr-issue-gate.mjs'));
+              const allowlist = await fetchText('.github/pr-gate-allowlist.txt', false);
+              if (allowlist !== null) fs.writeFileSync(allowlistPath, allowlist);
+              const { runGate } = await import(pathToFileURL(scriptPath).href);
+              await runGate({ github, context, core, mode: process.env.PR_GATE_MODE, allowlistPath });
+            } finally {
+              fs.rmSync(tmp, { recursive: true, force: true });
+            }
