@@ -32,6 +32,9 @@ pub struct CallSite {
     pub variant: CallSiteVariant,
     pub target_lang: Option<String>,
     pub scripts: Vec<String>,
+    /// literal range of each script/config path, parallel to `scripts`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_ranges: Vec<Option<crate::model::SourceRange>>,
     /// Invocation target function name (`ClientCall` only).
     pub function_name: Option<String>,
     /// True for `metacall_await` and Go `Await`.
@@ -59,11 +62,20 @@ impl CallSite {
             variant,
             target_lang,
             scripts,
+            script_ranges: Vec::new(),
             function_name: None,
             is_async: false,
             source_range,
             confidence,
         }
+    }
+
+    pub fn with_script_ranges(
+        mut self,
+        script_ranges: Vec<Option<crate::model::SourceRange>>,
+    ) -> Self {
+        self.script_ranges = script_ranges;
+        self
     }
 
     /// A client invocation: the target name is mandatory and no scripts apply.
@@ -81,6 +93,7 @@ impl CallSite {
             variant: CallSiteVariant::ClientCall,
             target_lang: None,
             scripts: Vec::new(),
+            script_ranges: Vec::new(),
             function_name: Some(function_name),
             is_async,
             source_range,
@@ -105,6 +118,7 @@ impl CallSite {
             variant: CallSiteVariant::ClientCall,
             target_lang: None,
             scripts: Vec::new(),
+            script_ranges: Vec::new(),
             function_name: None,
             is_async,
             source_range,
@@ -215,18 +229,40 @@ fn bare_target(callee: Node, name: &str, bindings: &FileBindings) -> Option<Stri
     CallSiteVariant::from_str(name).map(|_| name.to_string())
 }
 
-fn collect_strings_recursive(node: Node, source: &[u8], scripts: &mut Vec<String>) {
+fn node_source_range(node: Node) -> crate::model::SourceRange {
+    let range = node.range();
+    crate::model::SourceRange {
+        byte_start: range.start_byte,
+        byte_end: range.end_byte,
+        start: crate::model::LineColumn {
+            line: range.start_point.row,
+            column: range.start_point.column,
+        },
+        end: crate::model::LineColumn {
+            line: range.end_point.row,
+            column: range.end_point.column,
+        },
+    }
+}
+
+fn collect_strings_recursive(
+    node: Node,
+    source: &[u8],
+    scripts: &mut Vec<String>,
+    script_ranges: &mut Vec<Option<crate::model::SourceRange>>,
+) {
     let kind = node.kind();
     if kind.contains("string") || kind == "string_literal" {
         scripts.push(
             crate::deploy::bindings::strip_quote_pair(crate::deploy::bindings::text(node, source))
                 .to_string(),
         );
+        script_ranges.push(Some(node_source_range(node)));
     } else {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.is_named() {
-                collect_strings_recursive(child, source, scripts);
+                collect_strings_recursive(child, source, scripts, script_ranges);
             }
         }
     }
@@ -430,6 +466,7 @@ pub fn scan_file(
     while let Some(mat) = matches.next() {
         let mut target_lang = None;
         let mut scripts = Vec::new();
+        let mut script_ranges = Vec::new();
         let mut confidence = 1.0;
         let mut name = "";
 
@@ -467,19 +504,7 @@ pub fn scan_file(
 
         if let Some(args) = args_node {
             let is_async = is_async_call(resolved);
-            let call_range = args.range();
-            let source_range = Some(crate::model::SourceRange {
-                byte_start: call_range.start_byte,
-                byte_end: call_range.end_byte,
-                start: crate::model::LineColumn {
-                    line: call_range.start_point.row,
-                    column: call_range.start_point.column,
-                },
-                end: crate::model::LineColumn {
-                    line: call_range.end_point.row,
-                    column: call_range.end_point.column,
-                },
-            });
+            let source_range = Some(node_source_range(args));
 
             // Process arguments
             let mut named_children = Vec::new();
@@ -514,6 +539,7 @@ pub fn scan_file(
                         crate::deploy::bindings::string_text(*path_node, source)
                 {
                     scripts.push(path_text.to_string());
+                    script_ranges.push(Some(node_source_range(*path_node)));
                 }
             } else {
                 if let Some(lang_node) = named_children.first() {
@@ -539,11 +565,17 @@ pub fn scan_file(
                         || kind == "literal_value"
                         || kind == "composite_literal"
                     {
-                        collect_strings_recursive(*scripts_node, source, &mut scripts);
+                        collect_strings_recursive(
+                            *scripts_node,
+                            source,
+                            &mut scripts,
+                            &mut script_ranges,
+                        );
                     } else if let Some(script) =
                         crate::deploy::bindings::string_text(*scripts_node, source)
                     {
                         scripts.push(script.to_string());
+                        script_ranges.push(Some(node_source_range(*scripts_node)));
                     }
                     // Anything else names a variable holding the scripts, such
                     // as the C array pointer in (tag, paths, size, handle).
@@ -580,6 +612,7 @@ pub fn scan_file(
                     source_range,
                     confidence,
                 )
+                .with_script_ranges(script_ranges)
             };
             call_sites.push(site);
         }
