@@ -230,18 +230,26 @@ fn the_stop_flag_ends_the_loop_during_a_change_burst() {
     );
     handle.join().unwrap();
 
-    let mut state = meta_ast::WatchState::new();
-    let (analysis, change_set, _) =
-        meta_ast::incremental_reanalyze(root, None, &mut state).unwrap();
+    let mut ws = meta_ast::Workspace::new(root, meta_ast::WorkspaceOptions::default());
+    let snap = ws.update(&[]).unwrap();
     assert_eq!(
-        change_set.files_added,
-        analysis.graph.file_count(),
+        snap.change_set.files_added,
+        snap.analysis.graph.file_count(),
         "every remaining file must join the graph"
     );
 
-    let mut cold = meta_ast::WatchState::new();
-    let (repeated, _, _) = meta_ast::incremental_reanalyze(root, None, &mut cold).unwrap();
-    assert_eq!(analysis.graph.file_count(), repeated.graph.file_count());
-    assert_eq!(analysis.graph.edge_count(), repeated.graph.edge_count());
-    assert_eq!(analysis.graph.symbol_count(), repeated.graph.symbol_count());
+    let mut cold = meta_ast::Workspace::new(root, meta_ast::WorkspaceOptions::default());
+    let repeated = cold.update(&[]).unwrap();
+    assert_eq!(
+        snap.analysis.graph.file_count(),
+        repeated.analysis.graph.file_count()
+    );
+    assert_eq!(
+        snap.analysis.graph.edge_count(),
+        repeated.analysis.graph.edge_count()
+    );
+    assert_eq!(
+        snap.analysis.graph.symbol_count(),
+        repeated.analysis.graph.symbol_count()
+    );
 }

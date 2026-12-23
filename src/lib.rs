@@ -13,7 +13,7 @@ pub mod model;
 pub mod output;
 pub(crate) mod parser;
 pub mod pipeline;
-pub(crate) mod reanalyze;
+pub mod workspace;
 
 #[cfg(feature = "watch")]
 pub mod watch;
@@ -21,7 +21,9 @@ pub mod watch;
 #[cfg(feature = "metacall-deploy")]
 pub mod deploy;
 
-pub use cache::{ExtractionCache, Fingerprint, fingerprint};
+pub use cache::{
+    CacheKey, CacheStore, CachedEntry, ExtractionCache, Fingerprint, INDEX_DIR_NAME, fingerprint,
+};
 pub use error::Error;
 pub use extractor::{
     ExtractOptions, ExtractionIdGenerators, ExtractionResult, InMemorySource, VersionedExtraction,
@@ -33,7 +35,7 @@ pub use model::{
     Diagnostic, FileExtraction, LangId, Severity, Symbol, SymbolId, SymbolKind, UnresolvedImport,
     UnresolvedReference, Visibility,
 };
-pub use reanalyze::{ChangeSet, Overlay, WatchState, incremental_reanalyze, reanalyze_extractions};
+pub use workspace::{ChangeSet, Overlay, Workspace, WorkspaceOptions, WorkspaceSnapshot};
 
 // Graph module re-exports
 pub use graph::{
@@ -48,14 +50,8 @@ pub use graph::{
     scc::{DeployabilityHint, Scc, SccAnalysis},
 };
 
-// Shard and index re-exports
-pub use output::shard::{
-    INDEX_DIR_NAME, IndexLoadOptions, IndexLoadStats, LoadedIndex, LoadedShard,
-    SHARD_SCHEMA_VERSION, ShardEdge, ShardEdgeKind, ShardError, ShardFile, ShardHeader,
-    ShardManifestRecord, ShardNamePlan, ShardSymbol, collision_key, is_safe_shard_name,
-    is_writable_name, load_index, plan_shard_file_names, read_header, read_manifest, read_shard,
-    restore_shard_edges, write_header, write_manifest, write_shard,
-};
+#[cfg(feature = "metacall-deploy")]
+pub use deploy::client_call::{ResolvedClientCall, ResolvedLoadTarget};
 pub use pipeline::GraphAnalysis;
 
 // Watch-mode re-exports

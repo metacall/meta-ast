@@ -13,7 +13,7 @@ use std::path::Path;
 use criterion::{Criterion, criterion_group, criterion_main};
 use meta_ast::model::SnapshotId;
 use meta_ast::pipeline::analyze_graph;
-use meta_ast::{WatchState, incremental_reanalyze};
+use meta_ast::{Workspace, WorkspaceOptions};
 
 fn fixture_root() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join("meta_ast_bench_incremental");
@@ -53,15 +53,15 @@ fn bench_cold_vs_warm(c: &mut Criterion) {
         b.iter(|| analyze_graph(&root, SnapshotId::new(1).unwrap(), None).unwrap());
     });
 
-    let mut state = WatchState::new();
-    incremental_reanalyze(&root, None, &mut state).unwrap();
+    let mut ws = Workspace::new(&root, WorkspaceOptions::default());
+    ws.update(&[]).unwrap();
 
     let modified = root.join("mod_42.py");
     let original = std::fs::read_to_string(&modified).unwrap();
     let changed = format!("{original}\ndef extra(): return 1\n");
 
     let mut toggle = false;
-    group.bench_function("warm_incremental_reanalyze_single_change", |b| {
+    group.bench_function("warm_workspace_update_single_change", |b| {
         b.iter_with_setup(
             || {
                 toggle = !toggle;
@@ -72,13 +72,13 @@ fn bench_cold_vs_warm(c: &mut Criterion) {
                 }
             },
             |_| {
-                incremental_reanalyze(&root, None, &mut state).unwrap();
+                ws.update(&[]).unwrap();
             },
         );
     });
 
     std::fs::write(&modified, &original).unwrap();
-    let _ = incremental_reanalyze(&root, None, &mut state).unwrap();
+    let _ = ws.update(&[]).unwrap();
 
     group.finish();
 }

@@ -135,7 +135,7 @@ fn watch(args: &GraphArgs) -> anyhow::Result<ExitCode> {
 #[cfg(feature = "watch")]
 fn log_rebuild(
     analysis: &crate::pipeline::GraphAnalysis,
-    change_set: &crate::reanalyze::ChangeSet,
+    change_set: &crate::workspace::ChangeSet,
 ) {
     let cyclic = analysis
         .scc

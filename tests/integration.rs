@@ -1,4 +1,5 @@
 mod integration {
+    mod cache_store_test;
     #[cfg(feature = "cli")]
     mod cli_exit_test;
     mod dashboard_test;
@@ -27,11 +28,7 @@ mod integration {
     mod output_format_test;
     mod pipeline_equivalence_test;
     mod pipeline_test;
-    mod reanalyze_api_test;
-    mod shard_golden_test;
-    mod shard_hygiene_test;
-    mod shard_index_test;
-    mod shard_test;
     #[cfg(feature = "watch")]
     mod watch_test;
+    mod workspace_test;
 }

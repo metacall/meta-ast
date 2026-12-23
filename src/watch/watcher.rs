@@ -12,8 +12,8 @@ use notify_debouncer_mini::DebouncedEventBatch;
 use crate::input;
 use crate::model::{Diagnostic, LangId};
 use crate::pipeline::GraphAnalysis;
-use crate::reanalyze::{ChangeSet, WatchState, incremental_reanalyze};
 use crate::watch::config::WatchConfig;
+use crate::workspace::{ChangeSet, Workspace, WorkspaceOptions};
 
 /// How long the loop waits for events before it checks the stop flag again.
 const IDLE_POLL: Duration = Duration::from_millis(100);
@@ -47,7 +47,14 @@ pub fn run_watch_until(
 ) -> Result<(), crate::Error> {
     use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
 
-    let mut state = WatchState::new();
+    let mut workspace = Workspace::new(
+        &root,
+        WorkspaceOptions {
+            languages: config.languages.clone(),
+            cache_dir: None,
+            keep_text: false,
+        },
+    );
 
     let languages = config.languages.as_deref();
     let debounce = config.debounce();
@@ -55,9 +62,9 @@ pub fn run_watch_until(
     let mut watch_failures = 0usize;
 
     tracing::info!(root = %root.display(), "Running initial analysis");
-    let (analysis, change_set, diagnostics) = incremental_reanalyze(&root, languages, &mut state)?;
+    let snap = workspace.update(&[])?;
 
-    if let Err(e) = on_change(&analysis, &change_set, &diagnostics) {
+    if let Err(e) = on_change(&snap.analysis, &snap.change_set, &snap.diagnostics) {
         failures += 1;
         if !matches!(e, crate::Error::Diagnostics { .. }) {
             tracing::error!("Emit error: {e}");
@@ -65,9 +72,9 @@ pub fn run_watch_until(
     }
 
     // Shared tick; a rescan can arrive without any paths.
-    let mut tick = || match incremental_reanalyze(&root, languages, &mut state) {
-        Ok((analysis, change_set, diagnostics)) => {
-            if let Err(e) = on_change(&analysis, &change_set, &diagnostics) {
+    let mut tick = || match workspace.update(&[]) {
+        Ok(snap) => {
+            if let Err(e) = on_change(&snap.analysis, &snap.change_set, &snap.diagnostics) {
                 failures += 1;
                 if !matches!(e, crate::Error::Diagnostics { .. }) {
                     tracing::error!("Emit error: {e}");
