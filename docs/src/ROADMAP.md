@@ -33,13 +33,14 @@ Exit gates:
 
 Goals:
 
-- Provide portable graph export contract with schema versioning (`SCHEMA_VERSION = 3`, `SHARD_SCHEMA_VERSION = 7`; dataflow stub and sink trait removed in #137).
+- Provide portable graph export contract with schema versioning (`SCHEMA_VERSION = 3`; dataflow stub and sink trait removed in #137).
 - Unified `GraphOutput` serialization.
+- Versionless content-addressed binary cache (`.meta-ast/<xx>/<62-hex>`, `postcard` + `blake3`) replacing legacy JSONL shards.
 
 Exit gates:
 
 1. Export format validated via integration tests (JSON roundtrip, field checks).
-2. Snapshot/version semantics documented and tested (`SCHEMA_VERSION = 3`, `SHARD_SCHEMA_VERSION = 7`).
+2. Snapshot/version semantics documented and tested (`SCHEMA_VERSION = 3`).
 
 ## Phase 4 - CLI polish, output formats, visualization [COMPLETE]
 

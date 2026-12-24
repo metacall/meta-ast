@@ -44,12 +44,12 @@ Home: the server lives in its own repository, `metacall/lsp`, not in this one. `
 │                          │ embeds                    │
 │  ┌───────────────────────▼──────────────────────┐    │
 │  │ meta-ast engine (library, not CLI)           │    │
-│  │ WatchState + incremental_reanalyze           │    │
+│  │ Workspace (RAM + CacheStore + single parse)  │    │
 │  │ BLAKE3 diff, per-file FileExtraction deltas  │    │
 │  └──────────────────────────────────────────────┘    │
 ├──────────────────────────────────────────────────────┤
 │  Disk state                                          │
-│    .meta-ast/manifest.jsonl + per-file shards        │
+│    .meta-ast/<xx>/<62-hex> (postcard, BLAKE3-keyed)  │
 │    (cold start without full re-analysis)             │
 └──────────────────────────────────────────────────────┘
 ```
@@ -58,7 +58,7 @@ Home: the server lives in its own repository, `metacall/lsp`, not in this one. `
 
 Embed `meta-ast` as a library inside the server process. Reuse directly:
 
-- `incremental_reanalyze` + `WatchState`: BLAKE3 fingerprint diff, re-extract only changed files, unchanged files keep their cached `Arc<FileExtraction>`.
+- `Workspace::update`: BLAKE3 fingerprint diff, RAM + `.meta-ast/` disk cache, single-pass parse for changed files, unchanged files keep their cached `Arc<FileExtraction>`.
 - `IdGenerator::with_start(max_cached_id + 1)` seam: no ID collisions across ticks.
 - `GraphBuilder::from_extractions` + `add_edge_normalized`: dedup and confidence rules stay canonical.
 
@@ -68,27 +68,21 @@ New seams required:
 - Resolver invalidation: `PythonResolver`, `TsConfigResolver`, `GoModResolver` cache filesystem state for the process lifetime. An LSP is long-lived, so these caches must invalidate on relevant config-file events. Until then, config changes require a server restart (documented limitation).
 - Debounce: reuse the notify-debouncer pattern from `src/watch/watcher.rs`, driven by both OS events and `textDocument/didChange` flushes.
 
-### 3.2 Index artifact (`.metast` v2)
+### 3.2 Cache artifact (`.meta-ast/` content-addressed binary store)
 
 Layout under `.meta-ast/`:
 
 ```text
-manifest.jsonl     one line per file:
-                   { path, content_hash (BLAKE3 hex), size,
-                     mtime, shard, schema_version }
-shards/<n>.jsonl   one block per file: symbols (full ranges),
-                   imports, references, diagnostics, ast_node_count,
-                   edges whose source or target belongs to the file
-                   (endpoints as stable names)
-header.json        { schema_version, tool_version, created_at }
+<xx>/<62-hex-chars>   postcard-encoded per-file extraction (no edges, no IDs,
+                      no header.json, no manifest.jsonl, no schema_version)
 ```
 
 Rules:
 
-- Hash bytes, never trust mtime alone. mtime and size are a fast negative check only (git checkout and rsync lie about mtime).
-- Stable join key: language-scoped qualified name (SCIP-style descriptor, e.g. `python module . encrypt .`). Numeric `SymbolId`s are per-run and rayon-nondeterministic; they are regenerated in memory at load and never persisted.
-- Edge rows carry `(source_name, target_name, kind, confidence, flow_kind)` so a merged load reproduces `add_edge_normalized` semantics exactly.
-- Cold start loads `manifest.jsonl` + shards; warm path skips unchanged files entirely.
+- Key is `blake3(BUILD_STAMP || lang || blake3(source_bytes))` where `BUILD_STAMP` combines `CARGO_PKG_VERSION` and active feature bits (`metacall-deploy`). Any upgrade or feature change misses cleanly without manual version numbers.
+- Only pure per-file data is cached (`symbols`, `imports`, `references`, `diagnostics`, `ast_node_count`, and under `metacall-deploy` per-file `call_sites`). Graph edges and `SymbolId`s are rebuilt in memory.
+- Corrupt or unreadable blobs degrade to a silent per-file cache miss and are overwritten atomically on re-extract.
+- Managed solely by `meta-ast::Workspace` / `CacheStore`; `metacall/lsp` holds zero persistence code.
 
 Optional exchange layer (Phase 3): `meta-ast export scip` writes a standard SCIP index so Sourcegraph-style consumers can read the same data "not needed for now".
 

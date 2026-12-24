@@ -29,7 +29,8 @@
 - **Graph layer:** directed graph assembly + SCC algorithms. External dependencies (stdlib, third-party packages) that are referenced but not part of the project are represented as `ExternalNode` entries (`graph/node.rs:85`), carrying the raw import path and language. They appear in the graph but have no file-backed symbol data.
 - **Pipeline layer:** full graph analysis orchestration (`pipeline.rs`).
 - **Resolver layer:** cross-file reference resolution via `FlattenedScopeCache` (`graph/resolver.rs`).
-- **Output layer:** serialization (`OutputFormat::Yaml` under `cli`), shards (`SHARD_SCHEMA_VERSION = 7`), and optional adapters.
+- **Output layer:** serialization (`OutputFormat::Yaml` under `cli`) and optional adapters.
+- **Workspace & cache layer:** `Workspace` (`workspace.rs`) orchestrating incremental extraction, graph assembly, and the versionless content-addressed `postcard` cache (`cache/store.rs`, `.meta-ast/<xx>/<62-hex>`).
 - **Interface layer** _(default feature: `cli`)_: CLI entry, commands, and diagnostic reporting.
 - **Deploy layer** _(feature-gated: `metacall-deploy`)_: Post-pass call-site scanner (`scanner.rs`), client-call resolution (`client_call.rs`), pod partitioning via Union-Find over same-language edges (`pod.rs`), cross-language SCC cut detection and oversized-pod rebalancing (`cut.rs`), per-language external dependency resolution from lockfiles and manifests (`dependency.rs`), pod manifest generation (`manifest.rs`), Function Mesh annotation (`mesh.rs`), and CI fairness checking for RPC-converted cut edges (`check.rs`). See [DEPLOY.md](DEPLOY.md).
 
@@ -70,9 +71,9 @@ Detailed graph contract is defined in `specs/graph-model.md`.
 - Baseline mode: re-parse changed file and recompute the full graph.
 - Optimized mode: apply `InputEdit` + changed range reduction (planned, benchmark-triggered).
 
-**Current status:** Incremental re-analysis (`incremental_reanalyze`, `reanalyze_extractions`, `WatchState`, BLAKE3 `Fingerprint` caching) lives in the core library and is always enabled. The `watch` feature flag (`--features watch`) adds only the OS debounced watcher (`watch::run_watch`, via `notify` + `notify-debouncer-mini`):
+**Current status:** Incremental re-analysis (`Workspace`, `WorkspaceOptions`, `Overlay`, `ChangeSet`, `CacheStore`, BLAKE3 `Fingerprint` caching) lives in the core library and is always enabled. The `watch` feature flag (`--features watch`) adds only the OS debounced watcher (`watch::run_watch`, via `notify` + `notify-debouncer-mini`):
 
-- `incremental_reanalyze()` - testable re-analysis step. It reads the filesystem, and it is deterministic for identical input: files are numbered in path order.
+- `Workspace::update()` - testable incremental pass. It reads the filesystem, reuses RAM and content-addressed `.meta-ast/` entries, and numbers files in path order.
 - `run_watch()` - debounced OS-level watcher loop (feature: `watch`).
 - BLAKE3 cryptographic content-hash fingerprinting (`Fingerprint([u8; 32])`) for change detection.
 - Cached `Arc<FileExtraction>` per file: zero-allocation pointer sharing for unchanged files; graph rebuilt from scratch each tick (graph + SCC rebuild is sub-ms).
