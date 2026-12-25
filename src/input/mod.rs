@@ -22,8 +22,18 @@ static EXT_MAP: LazyLock<HashMap<&'static str, LangId>> = LazyLock::new(|| {
 });
 
 pub fn detect_language(path: &Path) -> Option<LangId> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    EXT_MAP.get(ext.as_str()).copied()
+    let ext = path.extension()?.to_str()?;
+    // stack-lowercase ascii extensions to avoid a heap String per walked file
+    let bytes = ext.as_bytes();
+    if bytes.len() > 16 || !bytes.is_ascii() {
+        return None;
+    }
+    let mut buf = [0u8; 16];
+    for (dst, &src) in buf.iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&buf[..bytes.len()]).ok()?;
+    EXT_MAP.get(lower).copied()
 }
 
 /// Strip Windows verbatim prefix via `dunce` and return an owned path.
@@ -120,19 +130,20 @@ pub fn discover_files_with_diagnostics(
                 continue;
             }
         };
-        // Strip the verbatim `\\?\` prefix on Windows so downstream std::fs
-        // reads and tree-sitter paths resolve consistently.
-        let path = simplified_path(&entry.into_path());
-        if !path.is_file() {
+        // check d_type and extension before allocating a simplified PathBuf; only stat symlinks
+        let is_file = entry
+            .file_type()
+            .is_some_and(|ft| ft.is_file() || (ft.is_symlink() && entry.path().is_file()));
+        if !is_file {
             continue;
         }
-        if let Some(lang_id) = detect_language(&path) {
-            results.push((path, lang_id));
+        let Some(lang_id) = detect_language(entry.path()) else {
+            continue;
+        };
+        if languages.is_some_and(|langs| !langs.contains(&lang_id)) {
+            continue;
         }
-    }
-
-    if let Some(langs) = languages {
-        results.retain(|(_, id)| langs.contains(id));
+        results.push((simplified_path(entry.path()), lang_id));
     }
 
     results.sort_by(|a, b| a.0.cmp(&b.0));

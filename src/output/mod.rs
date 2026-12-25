@@ -15,6 +15,15 @@ use std::path::{Path, PathBuf};
 /// a mount point. The temporary name is unique per call, so concurrent emits
 /// to one path never share a file: the last rename wins with whole content.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_inner(path, bytes, true)
+}
+
+/// atomic rename without fsync, for derived caches that heal on miss or corruption.
+pub(crate) fn write_atomic_unsynced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_inner(path, bytes, false)
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8], durable: bool) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -39,7 +48,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&temporary_path)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    let written = if durable {
+        file.write_all(bytes).and_then(|()| file.sync_all())
+    } else {
+        file.write_all(bytes)
+    };
     drop(file);
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary_path);
@@ -49,7 +62,9 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&temporary_path);
         return Err(error);
     }
-    sync_directory(directory);
+    if durable {
+        sync_directory(directory);
+    }
     Ok(())
 }
 

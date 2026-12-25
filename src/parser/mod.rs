@@ -28,13 +28,11 @@ fn get_or_init_parser(
     parsers: &mut [Option<Parser>; LangId::COUNT],
     lang: LangId,
 ) -> Result<&mut Parser, Error> {
-    let idx = lang as usize;
-    if parsers[idx].is_none() {
-        parsers[idx] = Some(new_parser(lang)?);
+    let slot = &mut parsers[lang as usize];
+    match slot {
+        Some(parser) => Ok(parser),
+        None => Ok(slot.insert(new_parser(lang)?)),
     }
-    parsers[idx]
-        .as_mut()
-        .ok_or_else(|| Error::Config("parser slot was not initialized".into()))
 }
 
 pub(crate) fn parse_tree(

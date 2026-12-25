@@ -8,7 +8,6 @@
 //! Because the inner type is `NonZeroU32`, the compiler niche-optimizes
 //! `Option<$name>` down to 4 bytes (the size of `$name` itself) instead of
 //! the 8 bytes an `Option<u32>` would cost.
-// life still has alot to teach you.
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -54,8 +53,8 @@ define_id_type!(SnapshotId);
 /// free (4 bytes, not 8). Allocation advances the counter with
 /// `fetch_update`, which validates before storing: an exhausted counter
 /// panics without consuming a slot, so a caught panic cannot make two
-/// callers share an ID. Exhaustion needs more than `u32::MAX` allocations
-/// and is treated as a programmer limit.
+/// callers share an ID. Capacity is `u32::MAX - 1` allocations (`1..u32::MAX`)
+/// because `u32::MAX` is the past-the-end sentinel checked by `checked_add`.
 ///
 /// The counter uses `Relaxed` ordering: uniqueness needs the atomicity of the
 /// read-modify-write, not an ordering edge to any other memory location.

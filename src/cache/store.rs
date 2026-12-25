@@ -17,7 +17,7 @@ use crate::model::{
     Diagnostic, FileExtraction, IdGenerator, LangId, Severity, SourceRange, Symbol, SymbolId,
     SymbolKind, UnresolvedImport, UnresolvedReference, Visibility,
 };
-use crate::output::write_atomic;
+use crate::output::write_atomic_unsynced;
 
 #[cfg(feature = "metacall-deploy")]
 use crate::deploy::scanner::{CallSite, CallSiteVariant};
@@ -26,10 +26,11 @@ pub const INDEX_DIR_NAME: &str = ".meta-ast";
 
 const MIN_PRUNE_BLOBS: usize = 256;
 
+// bump `layout=N` whenever `CachedFile` or any serialized model layout changes within one crate version.
 #[cfg(feature = "metacall-deploy")]
-const BUILD_STAMP: &[u8] = concat!(env!("CARGO_PKG_VERSION"), ":deploy=1").as_bytes();
+const BUILD_STAMP: &[u8] = concat!(env!("CARGO_PKG_VERSION"), ":deploy=1:layout=1").as_bytes();
 #[cfg(not(feature = "metacall-deploy"))]
-const BUILD_STAMP: &[u8] = concat!(env!("CARGO_PKG_VERSION"), ":deploy=0").as_bytes();
+const BUILD_STAMP: &[u8] = concat!(env!("CARGO_PKG_VERSION"), ":deploy=0:layout=1").as_bytes();
 
 /// blake3 key for one cached file entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -161,7 +162,7 @@ impl CacheStore {
             tracing::debug!(path = %parent.display(), %err, "cache mkdir skipped");
             return;
         }
-        if let Err(err) = write_atomic(&blob_path, scratch) {
+        if let Err(err) = write_atomic_unsynced(&blob_path, scratch) {
             tracing::debug!(path = %blob_path.display(), %err, "cache write skipped");
         }
     }
@@ -232,7 +233,12 @@ impl CacheStore {
         let (prefix, rest) = hex.split_at(2);
         let prefix = std::str::from_utf8(prefix).unwrap_or("00");
         let rest = std::str::from_utf8(rest).unwrap_or("");
-        self.dir.join(prefix).join(rest)
+        // single allocation instead of two chained `Path::join` calls
+        let mut out = PathBuf::with_capacity(self.dir.as_os_str().len() + 66);
+        out.push(&self.dir);
+        out.push(prefix);
+        out.push(rest);
+        out
     }
 }
 
