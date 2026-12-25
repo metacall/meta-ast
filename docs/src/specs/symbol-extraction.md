@@ -45,7 +45,7 @@ languages grows over time; see `ROADMAP.md` Phase 6 for the expansion plan.
 
 ### Go
 
-- Extract: functions, methods with receiver, types, interfaces, imports, const/var declarations.
+- Extract: functions, methods with receiver, types, interfaces, type aliases, imports, const/var declarations.
 
 ## 4. Output normalization
 

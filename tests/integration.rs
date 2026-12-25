@@ -16,6 +16,7 @@ mod integration {
     mod edge_cases_test;
     mod go_multi_name_reference_test;
     mod go_package_import_test;
+    mod go_type_alias_test;
     mod graph_contracts_test;
     mod graph_proptest;
     mod import_hygiene_test;
