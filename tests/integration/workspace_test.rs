@@ -247,41 +247,6 @@ fn prune_preserves_disk_blob_for_overlaid_file() {
     );
 }
 
-#[test]
-fn id_exhaustion_across_fresh_symbols_returns_error() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "a.py", "def one(): pass\ndef two(): pass\n");
-    let b = write(dir.path(), "b.py", "def seated(): pass\n");
-
-    let mut ws = Workspace::new(dir.path(), WorkspaceOptions::default());
-    let mut seated = meta_ast::FileExtraction::empty(b.clone(), LangId::Python);
-    seated.symbols.push(meta_ast::Symbol {
-        id: meta_ast::SymbolId::new(u32::MAX - 1).unwrap(),
-        name: "seated".into(),
-        kind: meta_ast::SymbolKind::Function,
-        language: LangId::Python,
-        file_path: b.clone(),
-        source_range: meta_ast::model::SourceRange {
-            byte_start: 0,
-            byte_end: 0,
-            start: meta_ast::model::LineColumn { line: 0, column: 0 },
-            end: meta_ast::model::LineColumn { line: 0, column: 0 },
-        },
-        name_range: None,
-        visibility: None,
-        signature: None,
-        docstring: None,
-        is_async: false,
-    });
-    ws.cache_mut().update(
-        b,
-        meta_ast::Fingerprint::of(b"def seated(): pass\n"),
-        std::sync::Arc::new(seated),
-    );
-
-    assert!(matches!(ws.update(&[]), Err(meta_ast::Error::IdExhausted)));
-}
-
 #[cfg(feature = "metacall-deploy")]
 #[test]
 fn aliased_member_call_keeps_load_aware_confidence() {

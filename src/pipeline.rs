@@ -23,27 +23,26 @@ pub struct GraphAnalysis {
 /// Both the one-shot and the incremental entry point call this, so the analysis
 /// of a tree cannot depend on which entry point produced it. The returned
 /// diagnostics are in the canonical order.
+/// assemble graph, scope cache, resolved references, and scc analysis from extractions.
+///
+/// appends graph diagnostics into `diagnostics` without sorting so callers can sort once.
 pub fn build_analysis(
     extractions: Vec<Arc<FileExtraction>>,
     root: &Path,
     snapshot_id: SnapshotId,
-) -> (GraphAnalysis, Vec<Diagnostic>) {
-    let mut diagnostics = Vec::new();
+    diagnostics: &mut Vec<Diagnostic>,
+) -> GraphAnalysis {
     let parts =
-        GraphBuilder::from_extractions_detailed(&extractions, root, snapshot_id, &mut diagnostics);
-    diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        GraphBuilder::from_extractions_detailed(&extractions, root, snapshot_id, diagnostics);
 
-    (
-        GraphAnalysis {
-            graph: parts.graph,
-            scc: parts.scc,
-            snapshot_id,
-            extractions,
-            scope: parts.scope,
-            references: parts.references,
-        },
-        diagnostics,
-    )
+    GraphAnalysis {
+        graph: parts.graph,
+        scc: parts.scc,
+        snapshot_id,
+        extractions,
+        scope: parts.scope,
+        references: parts.references,
+    }
 }
 
 /// Run the full graph analysis pipeline on a path.
@@ -68,8 +67,7 @@ pub fn analyze_graph(
 
     let arc_extractions: Vec<_> = extraction.files.into_iter().map(Arc::new).collect();
 
-    let (analysis, mut graph_diagnostics) = build_analysis(arc_extractions, root, snapshot_id);
-    diagnostics.append(&mut graph_diagnostics);
+    let analysis = build_analysis(arc_extractions, root, snapshot_id, &mut diagnostics);
     diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
 
     Ok((analysis, diagnostics))
