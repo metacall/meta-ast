@@ -14,12 +14,10 @@
 //! may have changed. Off by default: the CLI does not need it and the text is
 //! held for the lifetime of every extraction.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rayon::prelude::*;
 
-use crate::cache::Fingerprint;
 use crate::model::LangId;
 use crate::model::{Diagnostic, Severity};
 use crate::model::{IdGenerator, Symbol, SymbolId};
@@ -55,15 +53,21 @@ impl std::fmt::Display for SourceReadError {
     }
 }
 
-/// Read one source file with the size cap enforced during the read.
+/// read one source file with the size cap enforced before and during the read.
 ///
-/// The cap is enforced by `take`, not by a metadata pre-check, so a file
-/// that grows between stat and read cannot blow the heap.
+/// metadata avoids reading 8 MiB on already-oversized files; `take` guards against
+/// files that grow between stat and read.
 pub(crate) fn read_source_bytes(path: &Path) -> Result<Vec<u8>, SourceReadError> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(SourceReadError::Io)?;
+    let initial_cap = match file.metadata() {
+        Ok(meta) if meta.len() > MAX_SOURCE_BYTES => return Err(SourceReadError::TooLarge),
+        // +1 avoids a 2x realloc when `read_to_end` probes for EOF
+        Ok(meta) => (meta.len() as usize).saturating_add(1),
+        Err(_) => 0,
+    };
     let mut bounded = file.take(MAX_SOURCE_BYTES + 1);
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(initial_cap);
     bounded
         .read_to_end(&mut bytes)
         .map_err(SourceReadError::Io)?;
@@ -88,50 +92,6 @@ pub struct ExtractOptions {
 
 pub struct ExtractionResult {
     pub files: Vec<FileExtraction>,
-    /// Fingerprint of the source bytes each file was extracted from.
-    ///
-    /// Absent when the file could not be read: the extraction is a failure
-    /// record with no backing bytes, so no hash describes it.
-    pub source_fingerprints: HashMap<PathBuf, Fingerprint>,
-}
-
-/// ID allocation state shared by disk and in-memory extraction.
-#[derive(Debug, Default)]
-pub struct ExtractionIdGenerators {
-    symbols: IdGenerator<SymbolId>,
-}
-
-impl ExtractionIdGenerators {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_symbol_start(symbol_start: u32) -> Self {
-        Self {
-            symbols: IdGenerator::with_start(symbol_start),
-        }
-    }
-
-    pub fn symbols(&self) -> &IdGenerator<SymbolId> {
-        &self.symbols
-    }
-}
-
-/// Source text supplied by an editor buffer.
-#[derive(Debug, Clone, Copy)]
-pub struct InMemorySource<'a> {
-    pub uri: &'a str,
-    pub text: &'a str,
-    pub version: i32,
-    pub language: LangId,
-}
-
-/// Extraction result tied to the editor document version that produced it.
-#[derive(Debug, Clone)]
-pub struct VersionedExtraction {
-    pub uri: String,
-    pub version: i32,
-    pub file: FileExtraction,
 }
 
 pub fn extract(files: &[(std::path::PathBuf, LangId)]) -> ExtractionResult {
@@ -142,128 +102,63 @@ pub fn extract_with_options(
     files: &[(std::path::PathBuf, LangId)],
     opts: &ExtractOptions,
 ) -> ExtractionResult {
-    let id_generators = ExtractionIdGenerators::new();
-    extract_with_id_gen(files, opts, &id_generators)
-}
-
-pub fn extract_with_id_gen(
-    files: &[(PathBuf, LangId)],
-    opts: &ExtractOptions,
-    id_generators: &ExtractionIdGenerators,
-) -> ExtractionResult {
-    // Phase one parses in parallel with file-local numbering, so no atomic
-    // ordering reaches the output. Phase two numbers the files in path order.
-    let parsed: Vec<(FileExtraction, Option<Fingerprint>)> = files
+    // phase one parses in parallel with file-local numbering; phase two numbers in path order
+    let mut file_extractions: Vec<FileExtraction> = files
         .par_iter()
         .map(|(path, lang)| {
-            let local = ExtractionIdGenerators::new();
-            extract_single_file(path, lang, &local, opts)
+            let local_ids = IdGenerator::<SymbolId>::new();
+            extract_single_file(path, lang, &local_ids, opts)
         })
         .collect();
 
-    let mut file_extractions: Vec<FileExtraction> = Vec::with_capacity(parsed.len());
-    let mut source_fingerprints: HashMap<PathBuf, Fingerprint> =
-        HashMap::with_capacity(parsed.len());
-    for (extraction, fingerprint) in parsed {
-        if let Some(fingerprint) = fingerprint {
-            source_fingerprints.insert(extraction.path.clone(), fingerprint);
-        }
-        file_extractions.push(extraction);
-    }
-
     file_extractions.sort_by(|a, b| a.path.cmp(&b.path));
 
+    let symbol_ids = IdGenerator::<SymbolId>::new();
     for file in &mut file_extractions {
-        renumber(file, id_generators);
+        renumber(file, &symbol_ids);
     }
 
     ExtractionResult {
         files: file_extractions,
-        source_fingerprints,
     }
 }
 
-/// Map the file-local identifiers onto the shared generator.
-///
-/// The new numbering follows the symbol order inside the file,
-/// which is deterministic for identical input.
-pub(crate) fn renumber(file: &mut FileExtraction, id_generators: &ExtractionIdGenerators) {
+/// map file-local ids onto the shared generator in deterministic symbol order.
+pub(crate) fn renumber(file: &mut FileExtraction, symbol_ids: &IdGenerator<SymbolId>) {
     if file.symbols.is_empty() {
         return;
     }
-    let counter = IdGenerator::<SymbolId>::with_start(
-        id_generators.symbols.reserve(file.symbols.len() as u32),
-    );
-    for symbol in &mut file.symbols {
-        symbol.id = counter.next();
+    let start = symbol_ids.reserve(file.symbols.len() as u32);
+    // single-threaded over an already-reserved contiguous range, so no atomics needed
+    for (offset, symbol) in file.symbols.iter_mut().enumerate() {
+        symbol.id = SymbolId::new(start + offset as u32)
+            .expect("reserved symbol id range stays within NonZeroU32");
     }
 }
 
 fn extract_single_file(
     path: &Path,
     lang: &LangId,
-    id_generators: &ExtractionIdGenerators,
+    symbol_ids: &IdGenerator<SymbolId>,
     opts: &ExtractOptions,
-) -> (FileExtraction, Option<Fingerprint>) {
+) -> FileExtraction {
     let source = match read_source_bytes(path) {
         Ok(source) => source,
         Err(error) => {
-            return (failed_extraction(path, *lang, error.to_string()), None);
+            return FileExtraction::failed(path.to_path_buf(), *lang, error.to_string());
         }
     };
 
-    let fingerprint = Fingerprint::of(&source);
-    (
-        extract_source_raw(path, *lang, &source, id_generators, opts).file,
-        Some(fingerprint),
-    )
-}
-
-/// Extract an open editor buffer without reading its backing file.
-pub fn extract_text_with_id_gen(
-    source: InMemorySource<'_>,
-    opts: &ExtractOptions,
-    id_generators: &ExtractionIdGenerators,
-) -> Result<VersionedExtraction, crate::Error> {
-    let parsed_uri =
-        url::Url::parse(source.uri).map_err(|error| crate::Error::InvalidSourceUri {
-            uri: source.uri.to_string(),
-            message: error.to_string(),
-        })?;
-    let path = parsed_uri
-        .to_file_path()
-        .map_err(|()| crate::Error::InvalidSourceUri {
-            uri: source.uri.to_string(),
-            message: "URI must use the file scheme and contain an absolute path".to_string(),
-        })?;
-    let path = crate::input::simplified_path(&path).to_path_buf();
-    // The disk entry point enforces the cap while reading; an editor buffer
-    // arrives whole, so the same cap applies here before parsing.
-    if source.text.len() as u64 > MAX_SOURCE_BYTES {
-        return Ok(VersionedExtraction {
-            uri: source.uri.to_string(),
-            version: source.version,
-            file: FileExtraction::failed(
-                path,
-                source.language,
-                SourceReadError::TooLarge.to_string(),
-            ),
-        });
-    }
-    let file = extract_source_raw(
-        &path,
-        source.language,
-        source.text.as_bytes(),
-        id_generators,
+    extract_source_raw(
+        path,
+        *lang,
+        &source,
+        symbol_ids,
         opts,
+        #[cfg(feature = "metacall-deploy")]
+        false,
     )
-    .file;
-
-    Ok(VersionedExtraction {
-        uri: source.uri.to_string(),
-        version: source.version,
-        file,
-    })
+    .file
 }
 
 pub(crate) struct RawExtraction {
@@ -276,14 +171,15 @@ pub(crate) fn extract_source_raw(
     path: &Path,
     lang: LangId,
     source: &[u8],
-    id_generators: &ExtractionIdGenerators,
+    symbol_ids: &IdGenerator<SymbolId>,
     opts: &ExtractOptions,
+    #[cfg(feature = "metacall-deploy")] scan_deploy_calls: bool,
 ) -> RawExtraction {
     let tree = match crate::parser::parse_tree(lang, source, path) {
         Ok(t) => t,
         Err(e) => {
             return RawExtraction {
-                file: failed_extraction(path, lang, e.to_string()),
+                file: FileExtraction::failed(path.to_path_buf(), lang, e.to_string()),
                 #[cfg(feature = "metacall-deploy")]
                 call_sites: Vec::new(),
             };
@@ -322,7 +218,7 @@ pub(crate) fn extract_source_raw(
     let symbols = raw_symbols
         .into_iter()
         .map(|raw| Symbol {
-            id: id_generators.symbols.next(),
+            id: symbol_ids.next(),
             name: raw.name.into_owned(),
             kind: raw.kind,
             language: lang,
@@ -355,7 +251,7 @@ pub(crate) fn extract_source_raw(
     };
 
     #[cfg(feature = "metacall-deploy")]
-    let call_sites = if opts.skip_imports_and_refs {
+    let call_sites = if !scan_deploy_calls || opts.skip_imports_and_refs {
         Vec::new()
     } else {
         match crate::deploy::scanner::scan_file(lang, &tree, source, path) {
@@ -392,10 +288,6 @@ pub(crate) fn extract_source_raw(
         #[cfg(feature = "metacall-deploy")]
         call_sites,
     }
-}
-
-fn failed_extraction(path: &Path, lang: LangId, message: String) -> FileExtraction {
-    FileExtraction::failed(path.to_path_buf(), lang, message)
 }
 
 #[cfg(test)]
@@ -581,144 +473,21 @@ mod tests {
     }
 
     #[test]
-    fn in_memory_extraction_uses_unsaved_text_and_preserves_version() {
-        let path = test_dir().join("buffer.py");
-        let _ = std::fs::remove_file(&path);
-        let uri = url::Url::from_file_path(&path).unwrap().to_string();
-        let id_generators = ExtractionIdGenerators::with_symbol_start(40);
-
-        let result = extract_text_with_id_gen(
-            InMemorySource {
-                uri: &uri,
-                text: "def unsaved(): pass\n",
-                version: 7,
-                language: LangId::Python,
-            },
-            &ExtractOptions::default(),
-            &id_generators,
-        )
-        .unwrap();
-
-        assert_eq!(result.version, 7);
-        assert_eq!(result.uri, uri);
-        assert_eq!(result.file.path, path);
-        assert_eq!(result.file.symbols[0].name, "unsaved");
-        assert_eq!(result.file.symbols[0].id, SymbolId::new(40).unwrap());
-    }
-
-    #[test]
-    fn text_retention_is_opt_in_for_both_entry_points() {
+    fn text_retention_is_opt_in() {
         let path = test_dir().join("retained.py");
         let source = "def retained(): pass\n";
         std::fs::write(&path, source).unwrap();
-        let id_generators = ExtractionIdGenerators::new();
         let files = [(path.clone(), LangId::Python)];
 
-        let without = extract_with_id_gen(&files, &ExtractOptions::default(), &id_generators);
+        let without = extract_with_options(&files, &ExtractOptions::default());
         assert_eq!(without.files[0].text, None);
 
         let opts = ExtractOptions {
             keep_text: true,
             ..ExtractOptions::default()
         };
-        let from_disk = extract_with_id_gen(&files, &opts, &id_generators);
+        let from_disk = extract_with_options(&files, &opts);
         assert_eq!(from_disk.files[0].text.as_deref(), Some(source));
-
-        let uri = url::Url::from_file_path(&path).unwrap().to_string();
-        let from_buffer = extract_text_with_id_gen(
-            InMemorySource {
-                uri: &uri,
-                text: source,
-                version: 1,
-                language: LangId::Python,
-            },
-            &opts,
-            &id_generators,
-        )
-        .unwrap();
-        assert_eq!(from_buffer.file.text.as_deref(), Some(source));
-    }
-
-    #[test]
-    fn in_memory_extraction_rejects_non_file_uri() {
-        let id_generators = ExtractionIdGenerators::new();
-        let error = extract_text_with_id_gen(
-            InMemorySource {
-                uri: "untitled:buffer.py",
-                text: "def value(): pass\n",
-                version: 1,
-                language: LangId::Python,
-            },
-            &ExtractOptions::default(),
-            &id_generators,
-        )
-        .unwrap_err();
-
-        assert!(matches!(error, crate::Error::InvalidSourceUri { .. }));
-    }
-
-    #[test]
-    fn extraction_id_generators_accessors() {
-        let id_generators = ExtractionIdGenerators::with_symbol_start(100);
-        assert_eq!(id_generators.symbols().next(), SymbolId::new(100).unwrap());
-    }
-
-    #[test]
-    fn source_fingerprint_describes_extracted_bytes() {
-        let path = write_temp("fingerprinted.py", b"def fp(): pass\n");
-        let bytes = std::fs::read(&path).unwrap();
-        let result = extract(&[(path.clone(), LangId::Python)]);
-        assert_eq!(
-            result.source_fingerprints.get(&path).copied(),
-            Some(crate::cache::Fingerprint::of(&bytes)),
-            "the cached hash must describe the extracted bytes"
-        );
-    }
-
-    #[test]
-    fn missing_file_has_no_source_fingerprint() {
-        let path = test_dir().join("nonexistent_fp.py");
-        let _ = std::fs::remove_file(&path);
-        let result = extract(&[(path.clone(), LangId::Python)]);
-        assert!(!result.files[0].diagnostics.is_empty());
-        assert!(
-            !result.source_fingerprints.contains_key(&path),
-            "a failure record has no backing bytes to hash"
-        );
-    }
-
-    #[test]
-    fn oversized_buffer_reports_without_parsing() {
-        let id_generators = ExtractionIdGenerators::new();
-        let big: String = "x".repeat(MAX_SOURCE_BYTES as usize + 1);
-        let uri = url::Url::from_file_path(test_dir().join("oversized_buffer.py"))
-            .unwrap()
-            .to_string();
-        let result = extract_text_with_id_gen(
-            InMemorySource {
-                uri: &uri,
-                text: &big,
-                version: 1,
-                language: LangId::Python,
-            },
-            &ExtractOptions::default(),
-            &id_generators,
-        )
-        .unwrap();
-
-        assert!(result.file.symbols.is_empty());
-        let errors: Vec<_> = result
-            .file
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert_eq!(errors.len(), 1, "one skip, one diagnostic");
-        assert!(
-            errors[0].message.contains(&MAX_SOURCE_BYTES.to_string()),
-            "the error names the cap: {}",
-            errors[0].message
-        );
     }
 
     #[test]

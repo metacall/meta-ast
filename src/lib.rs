@@ -21,14 +21,9 @@ pub mod watch;
 #[cfg(feature = "metacall-deploy")]
 pub mod deploy;
 
-pub use cache::{
-    CacheKey, CacheStore, CachedEntry, ExtractionCache, Fingerprint, INDEX_DIR_NAME, fingerprint,
-};
+pub use cache::{CacheKey, CacheStore, CachedEntry, ExtractionCache, Fingerprint, INDEX_DIR_NAME};
 pub use error::Error;
-pub use extractor::{
-    ExtractOptions, ExtractionIdGenerators, ExtractionResult, InMemorySource, VersionedExtraction,
-    extract_text_with_id_gen, extract_with_id_gen,
-};
+pub use extractor::{ExtractOptions, ExtractionResult};
 pub use input::detect_language;
 pub use language::LanguageSpec;
 pub use model::{

@@ -22,9 +22,6 @@ pub enum Error {
     #[error("analysis reported {errors} error(s) and {warnings} warning(s)")]
     Diagnostics { errors: usize, warnings: usize },
 
-    #[error("invalid source URI '{uri}': {message}")]
-    InvalidSourceUri { uri: String, message: String },
-
     #[error("graph error: {0}")]
     Graph(String),
 

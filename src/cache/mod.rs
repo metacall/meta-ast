@@ -24,17 +24,23 @@ impl Fingerprint {
     }
 }
 
-pub fn fingerprint(bytes: &[u8]) -> Fingerprint {
-    Fingerprint::of(bytes)
-}
-
 /// cached per-file extractions keyed by path.
 ///
 /// cached symbol ids stay pinned, so new extractions must start above `max_symbol_id()`.
 #[derive(Debug, Default)]
 pub struct ExtractionCache {
-    pub(crate) extractions: HashMap<PathBuf, Arc<FileExtraction>>,
-    pub(crate) fingerprints: HashMap<PathBuf, Fingerprint>,
+    entries: HashMap<PathBuf, CacheEntry>,
+    /// monotonic high-water mark so `max_symbol_id()` is O(1) and removed ids are never reused.
+    max_symbol_id: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct CacheEntry {
+    pub(crate) fp: Fingerprint,
+    pub(crate) extraction: Arc<FileExtraction>,
+    pub(crate) disk_key: Option<CacheKey>,
+    #[cfg(feature = "metacall-deploy")]
+    pub(crate) call_sites: Option<Arc<[crate::deploy::scanner::CallSite]>>,
 }
 
 impl ExtractionCache {
@@ -43,41 +49,82 @@ impl ExtractionCache {
     }
 
     pub fn get(&self, path: &Path) -> Option<&Arc<FileExtraction>> {
-        self.extractions.get(path)
+        self.entries.get(path).map(|entry| &entry.extraction)
     }
 
     pub fn fingerprint_of(&self, path: &Path) -> Option<Fingerprint> {
-        self.fingerprints.get(path).copied()
+        self.entries.get(path).map(|entry| entry.fp)
+    }
+
+    pub(crate) fn entry(&self, path: &Path) -> Option<&CacheEntry> {
+        self.entries.get(path)
+    }
+
+    pub(crate) fn disk_keys(&self) -> impl Iterator<Item = CacheKey> + '_ {
+        self.entries.values().filter_map(|entry| entry.disk_key)
     }
 
     pub fn max_symbol_id(&self) -> u32 {
-        self.extractions
-            .values()
-            .flat_map(|ext| ext.symbols.iter().map(|s| s.id.to_raw()))
-            .max()
-            .unwrap_or(0)
+        self.max_symbol_id
     }
 
     pub fn update(&mut self, path: PathBuf, fp: Fingerprint, extraction: Arc<FileExtraction>) {
-        self.fingerprints.insert(path.clone(), fp);
-        self.extractions.insert(path, extraction);
+        self.update_entry(
+            path,
+            fp,
+            extraction,
+            None,
+            #[cfg(feature = "metacall-deploy")]
+            None,
+        );
+    }
+
+    pub(crate) fn update_entry(
+        &mut self,
+        path: PathBuf,
+        fp: Fingerprint,
+        extraction: Arc<FileExtraction>,
+        disk_key: Option<CacheKey>,
+        #[cfg(feature = "metacall-deploy")] call_sites: Option<
+            Arc<[crate::deploy::scanner::CallSite]>,
+        >,
+    ) {
+        if let Some(file_max) = extraction.symbols.iter().map(|s| s.id.to_raw()).max() {
+            self.max_symbol_id = self.max_symbol_id.max(file_max);
+        }
+        // preserve prior on-disk key when an overlay replaces a disk entry in ram
+        let disk_key = disk_key.or_else(|| self.entries.get(&path).and_then(|e| e.disk_key));
+        self.entries.insert(
+            path,
+            CacheEntry {
+                fp,
+                extraction,
+                disk_key,
+                #[cfg(feature = "metacall-deploy")]
+                call_sites,
+            },
+        );
     }
 
     pub fn remove(&mut self, path: &Path) {
-        self.fingerprints.remove(path);
-        self.extractions.remove(path);
+        self.entries.remove(path);
+    }
+
+    /// remove entry and return any prior on-disk cache key so failed overlays don't drop it.
+    pub(crate) fn remove_returning_disk_key(&mut self, path: &Path) -> Option<CacheKey> {
+        self.entries.remove(path).and_then(|entry| entry.disk_key)
     }
 
     pub fn len(&self) -> usize {
-        self.extractions.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.extractions.is_empty()
+        self.entries.is_empty()
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.extractions.keys()
+        self.entries.keys()
     }
 }
 
@@ -88,8 +135,8 @@ mod tests {
     #[test]
     fn blake3_fingerprint_is_deterministic() {
         let content = b"fn main() { println!(\"hello\"); }";
-        let fp1 = fingerprint(content);
-        let fp2 = fingerprint(content);
+        let fp1 = Fingerprint::of(content);
+        let fp2 = Fingerprint::of(content);
         assert_eq!(fp1, fp2);
         assert_eq!(blake3::hash(content).as_bytes(), fp1.as_bytes());
     }
@@ -98,7 +145,7 @@ mod tests {
     fn cache_update_and_remove() {
         let mut cache = ExtractionCache::new();
         let path = PathBuf::from("foo.py");
-        let fp = fingerprint(b"def foo(): pass\n");
+        let fp = Fingerprint::of(b"def foo(): pass\n");
         let extraction = Arc::new(FileExtraction::empty(
             path.clone(),
             crate::model::LangId::Python,
