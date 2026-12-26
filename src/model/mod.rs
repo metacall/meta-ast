@@ -6,14 +6,12 @@
 //! zero knowledge of parsing, I/O, or language specifics.
 
 pub mod ids;
-pub mod output;
 
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
 pub use ids::{FileId, IdGenerator, SnapshotId, SymbolId};
-pub use output::{ClassEntry, FuncEntry, InspectOutput, ObjectEntry};
 
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +150,7 @@ pub struct FileExtraction {
     pub imports: Vec<UnresolvedImport>,
     pub references: Vec<UnresolvedReference>,
     pub diagnostics: Vec<Diagnostic>,
-    /// Total number of tree-sitter AST nodes in the parse tree.
+    /// Number of named tree-sitter AST nodes in the parse tree.
     pub ast_node_count: usize,
     /// Analyzed source text, retained only when the caller asked for it and the
     /// bytes are valid UTF-8. Ranges index these bytes, so a lossy copy would

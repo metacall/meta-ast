@@ -63,13 +63,12 @@ src/
 │   └── typescript.rs           TypeScript queries + extraction
 ├── model/
 │   ├── ids.rs                  FileId, SymbolId, SnapshotId (newtyped NonZeroU32; generator starts at 1)
-│   ├── mod.rs                  LangId, Diagnostic, Severity, Symbol, SymbolKind, SourceRange, FileExtraction
-│   └── output.rs               InspectOutput, FuncEntry, ClassEntry, ObjectEntry
+│   └── mod.rs                  LangId, Diagnostic, Severity, Symbol, SymbolKind, SourceRange, FileExtraction
 ├── output/
 │   ├── dashboard.rs            Interactive HTML dashboard with vendored Cytoscape bundle
 │   ├── emitter.rs              EmitConfig, emit_inspect(), emit_graph() (webbrowser gated behind cli)
 │   ├── graph.rs                Unified GraphOutput (schema_version, metadata, nodes, edges, sccs, deployability)
-│   ├── inspect.rs              Inspect-compatible JSON/YAML emission
+│   ├── inspect.rs              InspectOutput, FuncEntry, SymbolEntry, and JSON/YAML emission
 │   └── mod.rs                  OutputFormat (Yaml gated behind cli) and default_output_path()
 ├── parser/
 │   └── mod.rs                  Tree-sitter thread-local parser pool (pub(crate))
@@ -222,8 +221,8 @@ Stable contract:
 ```rust
 pub struct InspectOutput {
     pub funcs: Vec<FuncEntry>,
-    pub classes: Vec<ClassEntry>,
-    pub objects: Vec<ObjectEntry>,
+    pub classes: Vec<SymbolEntry>,
+    pub objects: Vec<SymbolEntry>,
 }
 ```
 
@@ -394,9 +393,6 @@ pub enum Error {
 
     #[error("analysis reported {errors} error(s) and {warnings} warning(s)")]
     Diagnostics { errors: usize, warnings: usize },
-
-    #[error("invalid source URI '{uri}': {message}")]
-    InvalidSourceUri { uri: String, message: String },
 
     #[error("graph error: {0}")]
     Graph(String),

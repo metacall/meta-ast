@@ -14,7 +14,7 @@
 //! - `attr_reader`, `alias`, `include`, and `extend` are not handled.
 //! - Extension-less `Gemfile` and `Rakefile` are not detected.
 
-use crate::language::import_resolver::simplified_path;
+use crate::input::simplified_path;
 use crate::language::pack::define_language_pack;
 use crate::language::{DefaultVisibility, DocCommentConfig};
 use crate::model::LangId;
@@ -22,13 +22,15 @@ use std::path::{Path, PathBuf};
 
 fn resolve_ruby_candidate(path: PathBuf) -> Option<PathBuf> {
     if path.is_file() {
-        return Some(simplified_path(path));
+        return Some(simplified_path(&path));
     }
-    if path.with_extension("rb").is_file() {
-        return Some(simplified_path(path.with_extension("rb")));
+    let rb = path.with_extension("rb");
+    if rb.is_file() {
+        return Some(simplified_path(&rb));
     }
-    if path.with_extension("so").is_file() {
-        return Some(simplified_path(path.with_extension("so")));
+    let so = path.with_extension("so");
+    if so.is_file() {
+        return Some(simplified_path(&so));
     }
     None
 }

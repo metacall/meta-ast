@@ -141,8 +141,8 @@ Exit gates:
 Goals:
 
 - Implement Phase 0 engine prerequisites: symbol coordinates (`source_range`, `file_path`),
-  in-memory buffer extraction seam (`extract_text_with_id_gen`), and modular `.metast` v2
-  shard and index persistence (`ShardFile`, `ShardEdge`, `ShardManifestRecord`, `ShardHeader`).
+  in-memory buffer overlays (`Workspace::update(&[Overlay])`), and content-addressed `.meta-ast/`
+  cache persistence (`CacheStore`).
 - Implement dynamic cache invalidation across all import resolvers (`clear_cache`).
 - Enable downstream `metacall/lsp` development for single-language and polyglot navigation:
   - Phase 8a: Synchronous language server (goto-definition, hover, diagnostics).
