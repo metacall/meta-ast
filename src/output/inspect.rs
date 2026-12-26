@@ -1,8 +1,35 @@
-use crate::model::output::InspectOutput;
-use crate::model::{Symbol, SymbolKind};
+use serde::Serialize;
 
-/// Builds the inspect output by consuming owned `Symbol`s, moving their
-/// fields into the bucketed output instead of cloning the immutable IR.
+use crate::model::{SourceRange, Symbol, SymbolKind, Visibility};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FuncEntry {
+    pub name: String,
+    pub source_range: SourceRange,
+    pub visibility: Option<Visibility>,
+    pub signature: Option<String>,
+    pub docstring: Option<String>,
+    #[serde(rename = "async")]
+    pub is_async: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SymbolEntry {
+    pub name: String,
+    pub source_range: SourceRange,
+    pub visibility: Option<Visibility>,
+    pub signature: Option<String>,
+    pub docstring: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InspectOutput {
+    pub funcs: Vec<FuncEntry>,
+    pub classes: Vec<SymbolEntry>,
+    pub objects: Vec<SymbolEntry>,
+}
+
+/// builds inspect output by moving fields out of owned `Symbol`s without cloning.
 pub fn symbols_to_inspect_output(symbols: Vec<Symbol>) -> InspectOutput {
     let mut output = InspectOutput {
         funcs: Vec::new(),
@@ -13,7 +40,7 @@ pub fn symbols_to_inspect_output(symbols: Vec<Symbol>) -> InspectOutput {
     for symbol in symbols {
         match symbol.kind {
             SymbolKind::Function | SymbolKind::Method | SymbolKind::Declaration => {
-                output.funcs.push(crate::model::output::FuncEntry {
+                output.funcs.push(FuncEntry {
                     name: symbol.name,
                     source_range: symbol.source_range,
                     visibility: symbol.visibility,
@@ -27,7 +54,7 @@ pub fn symbols_to_inspect_output(symbols: Vec<Symbol>) -> InspectOutput {
             | SymbolKind::Interface
             | SymbolKind::Trait
             | SymbolKind::Enum => {
-                output.classes.push(crate::model::output::ClassEntry {
+                output.classes.push(SymbolEntry {
                     name: symbol.name,
                     source_range: symbol.source_range,
                     visibility: symbol.visibility,
@@ -41,7 +68,7 @@ pub fn symbols_to_inspect_output(symbols: Vec<Symbol>) -> InspectOutput {
             | SymbolKind::Module
             | SymbolKind::Namespace
             | SymbolKind::TypeAlias => {
-                output.objects.push(crate::model::output::ObjectEntry {
+                output.objects.push(SymbolEntry {
                     name: symbol.name,
                     source_range: symbol.source_range,
                     visibility: symbol.visibility,

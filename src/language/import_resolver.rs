@@ -47,10 +47,7 @@ pub(crate) fn append_extension(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(owned)
 }
 
-/// Strip the Windows verbatim prefix so resolver paths match discovery.
-pub(crate) fn simplified_path(path: PathBuf) -> PathBuf {
-    dunce::simplified(&path).to_path_buf()
-}
+use crate::input::simplified_path;
 
 /// TypeScript sources that a JavaScript extension in a TS-family import can
 /// stand for. ES module style TypeScript imports `./util.js` and means
@@ -93,14 +90,14 @@ pub(crate) fn probe_relative(
     if extensions.contains(&".ts")
         && let Some(source) = probe_typescript_source(&path, is_file)
     {
-        return Some(simplified_path(source));
+        return Some(simplified_path(&source));
     }
     let index = path.join("index");
     for candidate_base in [&path, &index] {
         for ext in extensions {
             let candidate = append_extension(candidate_base, ext);
             if is_file(&candidate) {
-                return Some(simplified_path(candidate));
+                return Some(simplified_path(&candidate));
             }
         }
     }
@@ -147,7 +144,7 @@ pub(crate) fn resolve_c_family_import(raw: &str, source_dir: &Path) -> Option<Pa
     } else {
         candidate
     };
-    candidate.is_file().then(|| simplified_path(candidate))
+    candidate.is_file().then(|| simplified_path(&candidate))
 }
 
 /// Candidate `__init__.py` and module file for a Python import.
@@ -167,20 +164,20 @@ pub(crate) fn python_candidate_paths(
         let path = project_root.join(raw.replace('.', std::path::MAIN_SEPARATOR_STR));
         let init = path.join("__init__.py");
         let module = path.with_extension("py");
-        return Some((simplified_path(init), simplified_path(module)));
+        return Some((simplified_path(&init), simplified_path(&module)));
     }
 
     let dots = raw.chars().take_while(|c| *c == '.').count();
     let base = source_dir.ancestors().nth(dots - 1)?;
     let rest = &raw[dots..];
     if rest.is_empty() {
-        let init = simplified_path(base.join("__init__.py"));
+        let init = simplified_path(&base.join("__init__.py"));
         return Some((init.clone(), init));
     }
     let path = base.join(rest.replace('.', std::path::MAIN_SEPARATOR_STR));
     let init = path.join("__init__.py");
     let module = path.with_extension("py");
-    Some((simplified_path(init), simplified_path(module)))
+    Some((simplified_path(&init), simplified_path(&module)))
 }
 
 /// Walk `project_root` parents for `go.mod` and parse the module name.
@@ -193,10 +190,7 @@ pub(crate) fn find_go_module(project_root: &Path) -> Option<(PathBuf, String)> {
                 for line in content.lines() {
                     let line = line.trim();
                     if let Some(module) = line.strip_prefix("module ") {
-                        return Some((
-                            simplified_path(dir.to_path_buf()),
-                            module.trim().to_string(),
-                        ));
+                        return Some((simplified_path(dir), module.trim().to_string()));
                     }
                 }
             }
@@ -218,7 +212,7 @@ impl StatelessResolver {
     }
 
     pub fn resolve(&self, raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
-        (self.f)(raw, source_dir, project_root).map(simplified_path)
+        (self.f)(raw, source_dir, project_root).map(|p| simplified_path(&p))
     }
 }
 
@@ -259,13 +253,13 @@ impl PythonResolver {
         if let Some((init_path, _)) = python_candidate_paths(raw, source_dir, project_root) {
             // dots-only imports resolve only if __init__.py exists
             if check_exists(&init_path) {
-                return Some(simplified_path(init_path));
+                return Some(simplified_path(&init_path));
             }
         } else {
             return None;
         }
 
-        (self.f)(raw, source_dir, project_root).map(simplified_path)
+        (self.f)(raw, source_dir, project_root).map(|p| simplified_path(&p))
     }
 }
 
@@ -320,11 +314,11 @@ impl GoModResolver {
             }
             let candidate = dir.join(relative).with_extension("go");
             if candidate.is_file() {
-                return Some(simplified_path(candidate));
+                return Some(simplified_path(&candidate));
             }
         }
 
-        (self.f)(raw, source_dir, project_root).map(simplified_path)
+        (self.f)(raw, source_dir, project_root).map(|p| simplified_path(&p))
     }
 }
 
@@ -375,7 +369,7 @@ impl NodeResolver {
         };
 
         if !raw.starts_with('.') && !raw.starts_with('/') {
-            return (self.f)(raw, source_dir, project_root).map(simplified_path);
+            return (self.f)(raw, source_dir, project_root).map(|p| simplified_path(&p));
         }
 
         probe_relative(raw, source_dir, self.extensions, &check_is_file)
@@ -489,7 +483,7 @@ mod tests {
     fn resolver_answers_strip_the_windows_verbatim_prefix() {
         let verbatim = PathBuf::from(r"\\?\C:\project\src\lib.rs");
         assert_eq!(
-            simplified_path(verbatim),
+            simplified_path(&verbatim),
             PathBuf::from(r"C:\project\src\lib.rs")
         );
     }
