@@ -33,6 +33,7 @@ required-features = ["metacall-deploy"]
 
 [dependencies]
 # Serialization
+postcard = { version = "1", features = ["alloc"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 url = "2.5"

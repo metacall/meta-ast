@@ -19,10 +19,10 @@ use petgraph::graph::NodeIndex;
 /// Phase A (load-aware): resolves against symbols loaded by the source file (unique = 1.0, multiple = 0.8).
 /// Phase B (global fallback): searches all project symbols (unique = 0.6, multiple = 0.5).
 /// Computed function names cap confidence at 0.4. Unresolved names emit a Warning diagnostic.
-fn resolve_sites<F>(
+fn resolve_sites<'a, F>(
     graph: &CodeGraph,
-    extractions: &[F],
-    call_sites: &[CallSite],
+    extractions: &'a [F],
+    call_sites: &[&'a CallSite],
     root: &Path,
     index: &super::index::DeployIndex,
 ) -> (Vec<ResolvedClientCall>, Vec<Diagnostic>)
@@ -32,15 +32,16 @@ where
     let path_to_idx = &index.path_to_idx;
     let path_to_file_id = &index.path_to_file_id;
 
-    // Name -> (symbol id, extraction path), pushed in extraction order.
-    let mut name_index: HashMap<String, Vec<(SymbolId, PathBuf)>> = HashMap::new();
+    // borrow directly from extractions to avoid cloning every symbol name and path
+    let mut name_index: HashMap<&'a str, Vec<(SymbolId, &'a Path)>> = HashMap::new();
     for extraction in extractions {
         let extraction = extraction.borrow();
+        let file_path = extraction.path.as_path();
         for symbol in &extraction.symbols {
             name_index
-                .entry(symbol.name.clone())
+                .entry(symbol.name.as_str())
                 .or_default()
-                .push((symbol.id, extraction.path.clone()));
+                .push((symbol.id, file_path));
         }
     }
 
@@ -50,52 +51,63 @@ where
 
     // Files each source file loads, in load-site order (deduplicated). The
     // tag (when present) constrains Phase A candidates to that language.
-    let mut loaded_by_source: HashMap<PathBuf, Vec<(FileId, Option<LangId>)>> = HashMap::new();
-    for site in call_sites {
-        let (scripts, tag, base): (Vec<String>, Option<LangId>, PathBuf) = match site.variant {
-            CallSiteVariant::LoadFromFile => (
-                site.scripts.clone(),
-                site.target_lang
+    let mut loaded_by_source: HashMap<&'a Path, Vec<(FileId, Option<LangId>)>> = HashMap::new();
+    for &site in call_sites {
+        match site.variant {
+            CallSiteVariant::LoadFromFile => {
+                let tag = site
+                    .target_lang
                     .as_deref()
-                    .and_then(crate::deploy::tags::from_metacall_tag),
-                root.to_path_buf(),
-            ),
+                    .and_then(crate::deploy::tags::from_metacall_tag);
+                let loaded = loaded_by_source
+                    .entry(site.source_file.as_path())
+                    .or_default();
+                for script in &site.scripts {
+                    let Some(file_idx) = index.resolve_script(root, script, &site.source_file)
+                    else {
+                        continue;
+                    };
+                    if let NodeData::File(f) = &graph.graph()[file_idx]
+                        && !loaded.iter().any(|(fid, _)| *fid == f.id)
+                    {
+                        loaded.push((f.id, tag));
+                    }
+                }
+            }
             CallSiteVariant::LoadFromConfiguration => {
-                let resolved = match configs.resolve(site, root) {
-                    Ok(resolved) => resolved,
+                let res = match configs.resolve(site, root) {
+                    Ok(res) => res,
                     Err(Some(diagnostic)) => {
                         diagnostics.push(diagnostic);
                         continue;
                     }
                     Err(None) => continue,
                 };
-                let tag = resolved
+                let tag = res
                     .config
                     .language_id
                     .as_deref()
                     .and_then(crate::deploy::tags::from_metacall_tag);
-                let scripts = resolved.config.scripts.clone();
-                let base = resolved.base;
-                (scripts, tag, base)
+                let loaded = loaded_by_source
+                    .entry(site.source_file.as_path())
+                    .or_default();
+                for script in &res.config.scripts {
+                    let Some(file_idx) = index.resolve_script(&res.base, script, &site.source_file)
+                    else {
+                        continue;
+                    };
+                    if let NodeData::File(f) = &graph.graph()[file_idx]
+                        && !loaded.iter().any(|(fid, _)| *fid == f.id)
+                    {
+                        loaded.push((f.id, tag));
+                    }
+                }
             }
             _ => continue,
-        };
-        let loaded = loaded_by_source
-            .entry(site.source_file.clone())
-            .or_default();
-        for script in scripts {
-            let Some(file_idx) = index.resolve_script(&base, &script, &site.source_file) else {
-                continue;
-            };
-            if let NodeData::File(f) = &graph.graph()[file_idx]
-                && !loaded.iter().any(|(fid, _)| *fid == f.id)
-            {
-                loaded.push((f.id, tag));
-            }
         }
     }
 
-    for site in call_sites {
+    for &site in call_sites {
         if site.variant != CallSiteVariant::ClientCall {
             continue;
         }
@@ -108,14 +120,14 @@ where
 
         // Phase A: symbols in files this source file loads.
         let mut candidates: Vec<SymbolId> = Vec::new();
-        if let Some(loaded) = loaded_by_source.get(&site.source_file)
+        if let Some(loaded) = loaded_by_source.get(site.source_file.as_path())
             && let Some(entries) = name_index.get(fn_name)
         {
             candidates.extend(
                 entries
                     .iter()
                     .filter(|(_, path)| {
-                        let Some(&fid) = path_to_file_id.get(path) else {
+                        let Some(&fid) = path_to_file_id.get(*path) else {
                             return false;
                         };
                         loaded.iter().any(|&(loaded_fid, tag)| {
@@ -211,18 +223,177 @@ pub struct ClientCallProjections {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// resolved file-load script literal for go-to-file and document links.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedLoadTarget {
+    pub source_file: PathBuf,
+    pub source_range: crate::model::SourceRange,
+    pub target_file: PathBuf,
+    pub target_lang: Option<LangId>,
+    pub confidence: f32,
+}
+
+pub fn resolve_load_targets(
+    graph: &CodeGraph,
+    call_sites: &[&CallSite],
+    root: &Path,
+) -> Vec<ResolvedLoadTarget> {
+    let index = super::index::DeployIndex::build(graph);
+    resolve_load_targets_with_index(graph, call_sites, root, &index)
+}
+
+fn resolve_load_targets_with_index(
+    graph: &CodeGraph,
+    call_sites: &[&CallSite],
+    root: &Path,
+    index: &super::index::DeployIndex,
+) -> Vec<ResolvedLoadTarget> {
+    let mut out = Vec::new();
+    for &site in call_sites {
+        match site.variant {
+            CallSiteVariant::LoadFromFile => {
+                let target_lang = site
+                    .target_lang
+                    .as_deref()
+                    .and_then(crate::deploy::tags::from_metacall_tag);
+                for (i, script) in site.scripts.iter().enumerate() {
+                    let Some(source_range) = site.script_ranges.get(i).and_then(Option::as_ref)
+                    else {
+                        continue;
+                    };
+                    let Some(file_idx) = index.resolve_script(root, script, &site.source_file)
+                    else {
+                        continue;
+                    };
+                    if let NodeData::File(file) = &graph.graph()[file_idx] {
+                        out.push(ResolvedLoadTarget {
+                            source_file: site.source_file.clone(),
+                            source_range: source_range.clone(),
+                            target_file: file.path.clone(),
+                            target_lang,
+                            confidence: site.confidence,
+                        });
+                    }
+                }
+            }
+            CallSiteVariant::LoadFromConfiguration => {
+                let Some(config_script) = site.scripts.first() else {
+                    continue;
+                };
+                let Some(source_range) = site.script_ranges.first().and_then(Option::as_ref) else {
+                    continue;
+                };
+                let Some(config_file) = super::config::join_contained(root, config_script) else {
+                    continue;
+                };
+                if config_file.is_file() {
+                    out.push(ResolvedLoadTarget {
+                        source_file: site.source_file.clone(),
+                        source_range: source_range.clone(),
+                        target_file: config_file,
+                        target_lang: None,
+                        confidence: site.confidence,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Resolve ClientCall sites once and emit both projections.
-pub fn resolve_client_call_projections<F>(
+pub fn resolve_client_call_projections<F, S>(
     graph: &CodeGraph,
     extractions: &[F],
-    call_sites: &[CallSite],
+    call_sites: &[S],
     root: &Path,
 ) -> ClientCallProjections
 where
     F: std::borrow::Borrow<FileExtraction> + Sync,
+    S: std::borrow::Borrow<CallSite>,
 {
+    let refs: Vec<&CallSite> = call_sites.iter().map(std::borrow::Borrow::borrow).collect();
     let index = super::index::DeployIndex::build(graph);
-    let (resolved, diagnostics) = resolve_sites(graph, extractions, call_sites, root, &index);
+    let (resolved, diagnostics) = resolve_sites(graph, extractions, &refs, root, &index);
+    build_projections(graph, extractions, resolved, diagnostics, &index)
+}
+
+pub(crate) fn apply_client_calls_and_loads(
+    analysis: &mut crate::pipeline::GraphAnalysis,
+    call_sites: &[&CallSite],
+    root: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Vec<ResolvedClientCall>, Vec<ResolvedLoadTarget>) {
+    if call_sites.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    // build DeployIndex once for both client-call and file-load resolution
+    let index = super::index::DeployIndex::build(&analysis.graph);
+    let projections = {
+        let (resolved, site_diags) = resolve_sites(
+            &analysis.graph,
+            &analysis.extractions,
+            call_sites,
+            root,
+            &index,
+        );
+        build_projections(
+            &analysis.graph,
+            &analysis.extractions,
+            resolved,
+            site_diags,
+            &index,
+        )
+    };
+    let loads = resolve_load_targets_with_index(&analysis.graph, call_sites, root, &index);
+    let resolved = insert_projections(analysis, projections, diagnostics);
+    (resolved, loads)
+}
+
+fn insert_projections(
+    analysis: &mut crate::pipeline::GraphAnalysis,
+    projections: ClientCallProjections,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ResolvedClientCall> {
+    diagnostics.extend(projections.diagnostics);
+    for (from, to, confidence) in projections.file_edges {
+        analysis.graph.add_edge_normalized(
+            from,
+            to,
+            crate::graph::edge::EdgeKind::Reference,
+            confidence,
+        );
+    }
+    for (from, to, confidence) in projections.symbol_edges {
+        if let (Some(from_idx), Some(to_idx)) = (
+            analysis.graph.symbol_node_index(from),
+            analysis.graph.symbol_node_index(to),
+        ) {
+            analysis.graph.add_edge_normalized(
+                from_idx,
+                to_idx,
+                crate::graph::edge::EdgeKind::Reference,
+                confidence,
+            );
+        }
+    }
+    if !projections.resolved.is_empty() {
+        analysis.scc = crate::graph::scc::SccAnalysis::analyze(analysis.graph.graph());
+    }
+    projections.resolved
+}
+
+fn build_projections<F>(
+    graph: &CodeGraph,
+    extractions: &[F],
+    resolved: Vec<ResolvedClientCall>,
+    diagnostics: Vec<Diagnostic>,
+    index: &super::index::DeployIndex,
+) -> ClientCallProjections
+where
+    F: std::borrow::Borrow<FileExtraction> + Sync,
+{
     let path_to_idx = &index.path_to_idx;
 
     let path_to_extraction: HashMap<&Path, &FileExtraction> = extractions
@@ -308,17 +479,12 @@ pub fn apply_client_calls(
     root: &Path,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<ResolvedClientCall> {
-    let resolved = apply_client_calls_to_graph(
-        &mut analysis.graph,
-        &analysis.extractions,
-        call_sites,
-        root,
-        diagnostics,
-    );
-    if !resolved.is_empty() {
-        analysis.scc = crate::graph::scc::SccAnalysis::analyze(analysis.graph.graph());
+    if call_sites.is_empty() {
+        return Vec::new();
     }
-    resolved
+    let projections =
+        resolve_client_call_projections(&analysis.graph, &analysis.extractions, call_sites, root);
+    insert_projections(analysis, projections, diagnostics)
 }
 
 fn enclosing_symbol<'a>(
@@ -396,6 +562,7 @@ mod tests {
             variant: CallSiteVariant::LoadFromFile,
             target_lang: Some("node".to_string()),
             scripts: scripts.into_iter().map(str::to_string).collect(),
+            script_ranges: Vec::new(),
             function_name: None,
             is_async: false,
             source_range: None,
@@ -410,6 +577,7 @@ mod tests {
             variant: CallSiteVariant::ClientCall,
             target_lang: None,
             scripts: vec![],
+            script_ranges: Vec::new(),
             function_name: Some(fn_name.to_string()),
             is_async: false,
             source_range: None,
@@ -543,6 +711,7 @@ mod tests {
             variant: CallSiteVariant::LoadFromFile,
             target_lang: Some("node".to_string()),
             scripts: vec!["weird.py".to_string()],
+            script_ranges: Vec::new(),
             function_name: None,
             is_async: false,
             source_range: None,
@@ -615,6 +784,7 @@ mod tests {
             variant: CallSiteVariant::LoadFromConfiguration,
             target_lang: None,
             scripts: vec!["missing.conf.json".to_string()],
+            script_ranges: Vec::new(),
             function_name: None,
             is_async: false,
             source_range: None,
@@ -645,6 +815,7 @@ mod tests {
             variant: CallSiteVariant::LoadFromConfiguration,
             target_lang: None,
             scripts: vec!["missing.conf.json".to_string()],
+            script_ranges: Vec::new(),
             function_name: None,
             is_async: false,
             source_range: None,

@@ -4,7 +4,7 @@
 //! and the incremental re-analysis loop are not feature gated:
 //!
 //! - [`crate::ExtractionCache`]: BLAKE3 fingerprinting and extraction reuse.
-//! - [`crate::incremental_reanalyze`]: incremental diffing with buffer overlays.
+//! - [`crate::Workspace`]: incremental diffing with buffer overlays and disk cache.
 //! - [`watcher`]: debounced `notify` watcher that drives re-analysis.
 //! - [`config`]: watcher configuration.
 

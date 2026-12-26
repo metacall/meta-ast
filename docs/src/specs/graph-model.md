@@ -97,12 +97,12 @@ apply to the `Display`/`FromStr` and serde representations of `LangId`.
 
 Graph output schema version 3 drops the unused dataflow metadata and edge
 fields (`data_node_count`, `data_scope`, `type_hint`, `flow_kind`) after version 2
-added `file_path` and `source_range` to serialized symbol nodes. `.metast` shards
-declare `SHARD_SCHEMA_VERSION` (7) in `header.json` and in every record, spelling
-symbol kinds and visibility in lowercase. Version 7 drops deploy-only `call_sites`
-from shard records after version 6 dropped `flow_kind` and the `flow` edge variant.
-Shards store stable language-scoped endpoint names and regenerate symbol IDs on load.
-A reader refuses any other version, so an index written before a schema bump must be regenerated.
+added `file_path` and `source_range` to serialized symbol nodes. Persisted per-file
+analysis uses a versionless content-addressed binary cache (`.meta-ast/<xx>/<62-hex>`,
+`postcard`-encoded, keyed by `blake3(BUILD_STAMP || lang || blake3(source_bytes))`).
+No graph edges, headers, manifests, or numeric `SymbolId`s are persisted; IDs and
+graph edges are rebuilt on load, and any version/feature change or corrupt blob
+degrades cleanly to a per-file cache miss.
 
 ## 7. Known limitations
 

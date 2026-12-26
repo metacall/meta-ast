@@ -187,7 +187,7 @@ pub fn extract_with_id_gen(
 ///
 /// The new numbering follows the symbol order inside the file,
 /// which is deterministic for identical input.
-fn renumber(file: &mut FileExtraction, id_generators: &ExtractionIdGenerators) {
+pub(crate) fn renumber(file: &mut FileExtraction, id_generators: &ExtractionIdGenerators) {
     if file.symbols.is_empty() {
         return;
     }
@@ -214,7 +214,7 @@ fn extract_single_file(
 
     let fingerprint = Fingerprint::of(&source);
     (
-        extract_source(path, *lang, &source, id_generators, opts),
+        extract_source_raw(path, *lang, &source, id_generators, opts).file,
         Some(fingerprint),
     )
 }
@@ -250,13 +250,14 @@ pub fn extract_text_with_id_gen(
             ),
         });
     }
-    let file = extract_source(
+    let file = extract_source_raw(
         &path,
         source.language,
         source.text.as_bytes(),
         id_generators,
         opts,
-    );
+    )
+    .file;
 
     Ok(VersionedExtraction {
         uri: source.uri.to_string(),
@@ -265,17 +266,27 @@ pub fn extract_text_with_id_gen(
     })
 }
 
-fn extract_source(
+pub(crate) struct RawExtraction {
+    pub file: FileExtraction,
+    #[cfg(feature = "metacall-deploy")]
+    pub call_sites: Vec<crate::deploy::scanner::CallSite>,
+}
+
+pub(crate) fn extract_source_raw(
     path: &Path,
     lang: LangId,
     source: &[u8],
     id_generators: &ExtractionIdGenerators,
     opts: &ExtractOptions,
-) -> FileExtraction {
+) -> RawExtraction {
     let tree = match crate::parser::parse_tree(lang, source, path) {
         Ok(t) => t,
         Err(e) => {
-            return failed_extraction(path, lang, e.to_string());
+            return RawExtraction {
+                file: failed_extraction(path, lang, e.to_string()),
+                #[cfg(feature = "metacall-deploy")]
+                call_sites: Vec::new(),
+            };
         }
     };
 
@@ -343,6 +354,24 @@ fn extract_source(
         }
     };
 
+    #[cfg(feature = "metacall-deploy")]
+    let call_sites = if opts.skip_imports_and_refs {
+        Vec::new()
+    } else {
+        match crate::deploy::scanner::scan_file(lang, &tree, source, path) {
+            Ok(sites) => sites,
+            Err(error) => {
+                diags.push(Diagnostic {
+                    path: path.to_path_buf(),
+                    severity: Severity::Error,
+                    message: format!("deploy call site scan failed: {error}"),
+                    source_range: None,
+                });
+                Vec::new()
+            }
+        }
+    };
+
     let mut out = FileExtraction::empty(path.to_path_buf(), lang);
     out.symbols = symbols;
     out.imports = imports;
@@ -358,7 +387,11 @@ fn extract_source(
             .ok()
             .map(std::sync::Arc::<str>::from);
     }
-    out
+    RawExtraction {
+        file: out,
+        #[cfg(feature = "metacall-deploy")]
+        call_sites,
+    }
 }
 
 fn failed_extraction(path: &Path, lang: LangId, message: String) -> FileExtraction {

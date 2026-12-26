@@ -8,12 +8,14 @@ This document defines the module layout, data structures, design patterns, langu
 
 ```
 src/
-├── cache.rs                BLAKE3 fingerprinting and extraction cache (pub(crate), re-exported in lib.rs)
+├── cache/
+│   ├── mod.rs              BLAKE3 fingerprinting and in-memory ExtractionCache
+│   └── store.rs            Versionless content-addressed postcard CacheStore (.meta-ast/<xx>/<hex>)
 ├── error.rs                thiserror Error enum
 ├── lib.rs                  Crate root, curated public re-exports, feature-gated interface/deploy/watch modules
 ├── main.rs                 CLI entry point (requires cli feature): parse, subscriber setup, dispatch
 ├── pipeline.rs             Full graph analysis orchestration (GraphAnalysis, build_analysis, analyze_graph)
-├── reanalyze.rs            Incremental re-analysis (pub(crate), re-exported in lib.rs)
+├── workspace.rs            Unified Workspace session, Overlay, ChangeSet (RAM -> CacheStore -> single-pass parse)
 ├── deploy/
 │   ├── check.rs                check_cut_fairness() - bijection check between cuts and rpc_stub edges
 │   ├── client_call.rs          Client call resolution and post-pass graph application (apply_client_calls*)
@@ -68,16 +70,7 @@ src/
 │   ├── emitter.rs              EmitConfig, emit_inspect(), emit_graph() (webbrowser gated behind cli)
 │   ├── graph.rs                Unified GraphOutput (schema_version, metadata, nodes, edges, sccs, deployability)
 │   ├── inspect.rs              Inspect-compatible JSON/YAML emission
-│   ├── mod.rs                  OutputFormat (Yaml gated behind cli) and default_output_path()
-│   └── shard/
-│       ├── edge.rs                 ShardEdge, ShardEdgeKind, restore_shard_edges()
-│       ├── error.rs                ShardError enum
-│       ├── file.rs                 ShardFile (SHARD_SCHEMA_VERSION = 7), ShardSymbol, write_shard(), read_shard()
-│       ├── header.rs               ShardHeader, write_header(), read_header()
-│       ├── index.rs                load_index(), hardened index verification
-│       ├── manifest.rs             ShardManifestRecord, write_manifest(), read_manifest()
-│       ├── mod.rs                  Module root, re-exports, unit tests
-│       └── name.rs                 Portable shard naming and collision keys
+│   └── mod.rs                  OutputFormat (Yaml gated behind cli) and default_output_path()
 ├── parser/
 │   └── mod.rs                  Tree-sitter thread-local parser pool (pub(crate))
 └── watch/                      Watch mode (gated behind watch feature)

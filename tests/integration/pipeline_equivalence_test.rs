@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use meta_ast::graph::{CodeGraph, NodeData};
 use meta_ast::model::SnapshotId;
-use meta_ast::{GraphAnalysis, WatchState, incremental_reanalyze, pipeline};
+use meta_ast::{GraphAnalysis, Workspace, WorkspaceOptions, pipeline};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -131,14 +131,31 @@ fn assert_paths_agree(root: &Path) {
     let snapshot_id = SnapshotId::new(1);
     assert!(snapshot_id.is_some(), "1 is a valid snapshot id");
     let snapshot_id = snapshot_id.unwrap();
-    let (one_shot, one_shot_diagnostics) = pipeline::analyze_graph(root, snapshot_id, None)
+    #[cfg_attr(not(feature = "metacall-deploy"), allow(unused_mut))]
+    let (mut one_shot, mut one_shot_diagnostics) = pipeline::analyze_graph(root, snapshot_id, None)
         .unwrap_or_else(|error| panic!("one-shot analysis of {} failed: {error}", root.display()));
+    #[cfg(feature = "metacall-deploy")]
+    {
+        let sites = meta_ast::deploy::scanner::scan_extractions(
+            &one_shot.extractions,
+            &mut one_shot_diagnostics,
+        );
+        meta_ast::deploy::client_call::apply_client_calls(
+            &mut one_shot,
+            &sites,
+            root,
+            &mut one_shot_diagnostics,
+        );
+        one_shot_diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    }
 
-    let mut state = WatchState::new();
-    let (incremental, change_set, incremental_diagnostics) =
-        incremental_reanalyze(root, None, &mut state).unwrap_or_else(|error| {
-            panic!("incremental analysis of {} failed: {error}", root.display())
-        });
+    let mut ws = Workspace::new(root, WorkspaceOptions::default());
+    let snap = ws.update(&[]).unwrap_or_else(|error| {
+        panic!("incremental analysis of {} failed: {error}", root.display())
+    });
+    let incremental = snap.analysis;
+    let change_set = snap.change_set;
+    let incremental_diagnostics = snap.diagnostics;
 
     let expected = observe(&one_shot, &one_shot_diagnostics);
     let actual = observe(&incremental, &incremental_diagnostics);
@@ -255,22 +272,12 @@ fn one_shot_and_incremental_agree_on_client_calls() {
         &mut one_shot_diagnostics,
     );
 
-    let mut state = WatchState::new();
-    let (mut incremental, _, mut incremental_diagnostics) =
-        incremental_reanalyze(&root, None, &mut state).unwrap();
-    let incremental_sites = meta_ast::deploy::scanner::scan_extractions(
-        &incremental.extractions,
-        &mut incremental_diagnostics,
-    );
-    meta_ast::deploy::client_call::apply_client_calls(
-        &mut incremental,
-        &incremental_sites,
-        &root,
-        &mut incremental_diagnostics,
-    );
+    let mut ws = Workspace::new(&root, WorkspaceOptions::default());
+    let snap = ws.update(&[]).unwrap();
+    one_shot_diagnostics.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
 
     assert_eq!(
         observe(&one_shot, &one_shot_diagnostics),
-        observe(&incremental, &incremental_diagnostics),
+        observe(&snap.analysis, &snap.diagnostics),
     );
 }
