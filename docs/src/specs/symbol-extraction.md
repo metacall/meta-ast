@@ -47,6 +47,11 @@ languages grows over time; see `ROADMAP.md` Phase 6 for the expansion plan.
 
 - Extract: functions, methods with receiver, types, interfaces, imports, const/var declarations.
 
+### Ruby
+
+- Extract: methods, singleton methods, classes, modules, constants, `require`/`require_relative` imports.
+- Extensions: `.rb`.
+
 ## 4. Output normalization
 
 Each extracted symbol maps to canonical shape:
@@ -62,7 +67,7 @@ Each extracted symbol maps to canonical shape:
 The extraction also carries the analyzed source text when the caller sets
 `ExtractOptions::keep_text`. Ranges index those bytes, so a consumer that needs
 them for position conversion must use that text rather than re-reading the
-file. Shard records never persist it.
+file. Cached `.meta-ast/` entries (`CachedEntry`) never persist source text.
 
 ## 5. Error tolerance policy
 

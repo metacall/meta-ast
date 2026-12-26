@@ -49,9 +49,9 @@ The binary lands in `target/release/meta-ast`. Try it on the fixture corpus:
 ```
 
 ### Where to start
- 
-Check out issues tagged with [`good first issue`](https://github.com/metacall/meta-ast/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22) for newcomer-friendly tasks across cross-platform scripts, snapshot testing, property-based tests, and CLI error formatting.
- 
+
+Check out existing open issues and PRs first so you do not duplicate or collide with in-flight work. Look for issues tagged with [`good first issue`](https://github.com/metacall/meta-ast/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22) or [`ready`](https://github.com/metacall/meta-ast/issues?q=is%3Aopen+is%3Aissue+label%3A%22ready%22) for tasks that already have agreed scope. Always discuss scope with maintainers on an issue before opening a PR.
+
 For broader architectural work, consult the active post-v1 phase plan in [`docs/src/ROADMAP.md`](docs/src/ROADMAP.md). The language modules under `src/language/` are also a great place to start: each is one self-contained `LanguageSpec` const.
 
 ## Development loop
@@ -59,7 +59,7 @@ For broader architectural work, consult the active post-v1 phase plan in [`docs/
 Build with the features you need:
 
 ```bash
-cargo build --features watch --features metacall-deploy --features dataflow
+cargo build --features watch --features metacall-deploy
 ```
 
 Run the CLI with `cargo run`. Logs come from `tracing`; set `RUST_LOG` to get more detail:
@@ -94,7 +94,7 @@ CI uses nextest, so matching it locally is a good idea:
 cargo nextest run --all-features
 ```
 
-Plain `cargo test` skips feature-gated tests. The `watch`, `metacall-deploy`, and `dataflow` modules only exist under their features, so `--all-features` matters.
+Plain `cargo test` skips feature-gated tests. The `watch` and `metacall-deploy` modules only exist under their features, so `--all-features` matters. Also verify `--no-default-features` when touching library modules.
 
 Run a single test by name:
 
@@ -115,13 +115,14 @@ Accept the changes and commit the `.snap` files. `.snap.new` files are gitignore
 
 ### Benchmarks
 
-Three criterion suites live in `benches/`:
+Four criterion suites live in `benches/`:
 
 ```bash
-cargo bench                                  # all suites
+cargo bench --all-features                   # all suites
 cargo bench --bench pipeline
 cargo bench --bench graph
-cargo bench --bench incremental --features watch
+cargo bench --bench incremental
+cargo bench --bench deploy --features metacall-deploy
 ```
 
 Benchmarks read from `tests/fixtures/`, so results scale with that corpus. For regression tracking, use `cargo bench -- --save-baseline <name>` and compare baselines. Numbers are only comparable on a quiet machine.
@@ -149,7 +150,7 @@ Code style notes:
 - snake_case for functions and variables, PascalCase for types.
 - Module-level `//!` docs state what a module does and its invariants. Public items get `///` docs.
 - Errors: recoverable per-file problems are `Diagnostic` values; structural failures use the typed `Error` enum in `src/error.rs`. `anyhow` is for CLI boundaries only.
-- Feature gates live at module level in `src/lib.rs`. The `dataflow` feature also gates fields and parameters.
+- Feature gates live at module level in `src/lib.rs` (`cli`, `watch`, `metacall-deploy`).
 
 ## Commit messages
 
@@ -165,7 +166,10 @@ Types seen in history: `feat`, `fix`, `refactor`, `docs`, `chore`, `test`, `ci`,
 
 ## Pull requests
 
-Open an issue first (or pick an existing open issue labeled `ready` or `good first issue`) so a maintainer can agree on scope and add the `ready` label before you open a PR.
+Before writing code or opening a PR:
+
+1. Search existing open issues and PRs to avoid duplicating work or colliding with active branches.
+2. Open an issue (or comment on an existing open issue) and discuss the approach and scope with maintainers first. Wait until a maintainer agrees on scope and adds the `ready` label (or pick an issue already labeled `ready` or `good first issue`).
 
 Work on a branch off `main`, then open a PR against `main`. Branch names in this project use a `type/description` prefix, for example `feat/fm-export-data-augmentation` or `perf/opt_id`.
 
@@ -189,58 +193,60 @@ What happens after you open it:
 
 ## Reporting bugs and ideas
 
-Open an issue on GitHub. Include the command you ran, the output, and what you expected. For extraction or graph bugs, a small fixture that reproduces the problem helps a lot, because every language test is fixture-driven. Feature ideas that change the pipeline or output contract go through the RFC process in `docs/rfcs/`; everything else is a normal issue. Once scope is agreed, a maintainer adds `ready` so a PR can be opened against the issue.
+Open an issue on GitHub. Include the command you ran, the output, and what you expected. For extraction or graph bugs, a small fixture that reproduces the problem helps a lot, because every language test is fixture-driven. Feature ideas that change the pipeline or output contract go through the RFC process in `docs/src/rfcs/`; everything else is a normal issue. Once scope is agreed, a maintainer adds `ready` so a PR can be opened against the issue.
 
 ## Project structure
 
 The pipeline is short and linear:
 
-`CLI (src/interface)` -> file discovery and language detection (`src/input`) -> parallel extraction (`src/extractor`, `src/parser`, `src/language`) -> graph and SCC (`src/graph`) -> output (`src/output`).
+`CLI (src/interface)` -> file discovery and language detection (`src/input`) -> parallel extraction (`src/extractor`, `src/parser`, `src/language`) -> graph and SCC (`src/graph`) -> output (`src/output`), with incremental caching orchestrated by `src/workspace.rs` and `src/cache/`.
 
 | Path | Responsibility |
 |------|----------------|
-| `src/interface` | clap CLI: `inspect`, `graph`, `deploy` |
+| `src/interface` | feature `cli`: clap CLI (`inspect`, `graph`, `deploy`) |
 | `src/input` | extension-based language detection, file discovery |
-| `src/model` | IR: `Symbol`, `FileExtraction`, newtype IDs, dataflow types |
+| `src/model` | IR: `Symbol`, `FileExtraction`, `LangId`, newtype IDs |
 | `src/extractor` | rayon-parallel per-file extraction |
 | `src/parser` | thread-local tree-sitter parser pool |
 | `src/language` | one `LanguageSpec` const per language, import resolvers, snapshots |
 | `src/graph` | `CodeGraph`, `GraphBuilder`, scope resolver, Tarjan SCC |
+| `src/pipeline.rs` | one-shot full graph analysis orchestration |
+| `src/cache` | BLAKE3 fingerprints, RAM cache, content-addressed `.meta-ast/` store |
+| `src/workspace.rs` | incremental `Workspace` engine, overlays, disk cache coordination |
 | `src/output` | JSON/YAML serialization, HTML dashboard |
-| `src/watch` | feature `watch`: debounced incremental re-analysis |
+| `src/watch` | feature `watch`: debounced OS filesystem watcher |
 | `src/deploy` | feature `metacall-deploy`: pod and mesh manifests |
-| `src/sink` | feature `dataflow`: datagraph sinks |
 
-`docs/STRUCTURE.md` goes deeper into every module.
+`docs/src/STRUCTURE.md` goes deeper into every module.
 
 ## Adding a new language
 
 Adding a language touches a handful of places. The design is static dispatch: `LangId` is an enum, and each variant maps to a `const LanguageSpec` in an exhaustive match. No trait objects.
 
-1. Add a `LangId` variant in `src/language/mod.rs`. The enum stays dense, because the parser pool indexes by `lang as usize` into a fixed array sized by `LangId::COUNT`.
+1. Add a `LangId` variant in `src/model/mod.rs` and update `LangId::COUNT`, `LangId::all()`, `Display`, and `FromStr`. The enum stays dense, because the parser pool indexes by `lang as usize` into a fixed array sized by `LangId::COUNT`.
 2. Add the tree-sitter grammar crate to `Cargo.toml` under dependencies.
 3. Create `src/language/<lang>.rs` with a `const LanguageSpec`: extensions, grammar fn, symbol query, import/reference query, import path resolver, class-like parents, visibility rules, default visibility, doc comment config. Extensions must not collide with existing specs; a test enforces uniqueness.
-4. Wire the variant into `spec_for` and any other exhaustive matches.
+4. Wire the variant into `spec_for`, `ImportResolver`, and any other exhaustive matches.
 5. Add fixtures under `tests/fixtures/<lang>/`. Look at an existing language's fixtures for the shape: simple functions, classes or structs, deep nesting, a file with a syntax error.
 6. Add an `*_insta_snapshot` unit test in the new module and generate the snapshot.
-7. Run the full verification: tests, clippy, fmt. Update `docs/STRUCTURE.md` and `docs/specs/` per the documentation policy.
+7. Run the full verification: tests, clippy, fmt. Update `docs/src/STRUCTURE.md`, `docs/src/specs/symbol-extraction.md`, and `docs/src/specs/requirements.md` per the documentation policy.
 
 ## Documentation
 
-The docs live in `docs/`. `docs/README.md` is the index and defines the update policy: any PR that changes a public contract updates the matching document.
+The docs live in `docs/src/`. `docs/src/README.md` is the index and defines the update policy: any PR that changes a public contract updates the matching document.
 
 | Document | Covers |
 |----------|--------|
-| `docs/ARCHITECTURE.md` | pipeline stages and component boundaries |
-| `docs/STRUCTURE.md` | module layout and data structures |
-| `docs/CI_CD.md` | workflows, quality gates, branch protection |
-| `docs/DEPLOY.md` | deploy module artifacts and CLI |
-| `docs/ROADMAP.md` | phase plan and exit gates |
-| `docs/adr/` | numbered architecture decision records |
-| `docs/rfcs/` | numbered design RFCs |
-| `docs/specs/` | requirements and traceability |
+| `docs/src/ARCHITECTURE.md` | pipeline stages and component boundaries |
+| `docs/src/STRUCTURE.md` | module layout and data structures |
+| `docs/src/CI_CD.md` | workflows, quality gates, branch protection |
+| `docs/src/DEPLOY.md` | deploy module artifacts and CLI |
+| `docs/src/ROADMAP.md` | phase plan and exit gates |
+| `docs/src/adr/` | numbered architecture decision records |
+| `docs/src/rfcs/` | numbered design RFCs |
+| `docs/src/specs/` | requirements and traceability |
 
-Architectural decisions go in `docs/adr/` as a numbered ADR with context, decision, alternatives, and consequences. Design proposals go through `docs/rfcs/` with a Status header.
+Architectural decisions go in `docs/src/adr/` as a numbered ADR with context, decision, alternatives, and consequences. Design proposals go through `docs/src/rfcs/` with a Status header.
 
 ## Releases
 

@@ -107,7 +107,7 @@ CI and local dev use `cargo-nextest` for faster test execution.
 ## 13. Benchmarks (criterion)
 
 - Dev dependency: `criterion` 0.8 with `html_reports` feature.
-- Benchmark targets: `benches/pipeline.rs` (extraction throughput per language fixture), `benches/graph.rs` (graph operation throughput).
+- Benchmark targets: `benches/pipeline.rs` (extraction throughput per language fixture), `benches/graph.rs` (graph operation throughput), `benches/incremental.rs` (`Workspace` cold vs. warm re-analysis), and `benches/deploy.rs` (call-site scanner throughput under `--features metacall-deploy`).
 - Profile: `opt-level = 3`, LTO enabled (see `[profile.bench]` in `Cargo.toml`).
 
 ## 14. Release targets

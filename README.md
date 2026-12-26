@@ -12,10 +12,10 @@
 
 ## features
 
-- extracts symbols, imports, references, visibility, signatures, and docstrings across 9 languages in parallel with rayon (`22.4 ms` across all language fixtures on `devvm`) and recovers partial ASTs on syntax errors
-- builds one cross-file dependency graph with confidence-weighted edges, Tarjan SCC cycle clusters, and `.metast` shard persistence
+- extracts symbols, imports, references, visibility, signatures, and docstrings across 9 languages in parallel with rayon (`18.5 ms` across all language fixtures on `devvm`) and recovers partial ASTs on syntax errors
+- builds one cross-file dependency graph with confidence-weighted edges, Tarjan SCC cycle clusters, and content-addressed `.meta-ast/` cache persistence (`postcard` + `blake3`)
 - renders JSON, YAML, and a self-contained offline Cytoscape HTML dashboard (`--html`) with CI exit gates (`--fail-on error|warning|never`)
-- runs incremental BLAKE3 re-analysis (`897 µs` warm single-file update vs `1.92 ms` cold) plus optional debounced watch mode (`--features watch`)
+- runs incremental BLAKE3 re-analysis via `Workspace` (`763 µs` warm single-file update vs `1.88 ms` cold) plus optional debounced watch mode (`--features watch`)
 - generates MetaCall pod manifests (`metacall.pods.json`), Function Mesh annotations (`metacall.mesh.json`), lockfile-resolved dependencies, and `--check` validation (`--features metacall-deploy`)
 - ships as a CLI binary (`cargo install meta-ast`) or lean Rust library (`--no-default-features` drops CLI crates)
 
@@ -63,7 +63,7 @@ meta-ast graph <path> --html [--open]
 
 ### watch
 
-watches the checkout with a debouncer and runs incremental re-analysis per tick, hashing files with BLAKE3 so unchanged files reuse cached `Arc` extractions (`897 µs` warm single-file update vs `1.92 ms` cold on `devvm`).
+watches the checkout with a debouncer and runs incremental re-analysis per tick, hashing files with BLAKE3 so unchanged files reuse cached `Arc` extractions (`763 µs` warm single-file update vs `1.88 ms` cold on `devvm`).
 
 ```bash
 meta-ast graph <path> --watch [--watch-debounce 100] --html -o graph.html
@@ -97,7 +97,7 @@ published site: [metacall.github.io/meta-ast](https://metacall.github.io/meta-as
 | document | contents |
 | --- | --- |
 | [docs/src/ARCHITECTURE.md](docs/src/ARCHITECTURE.md) | pipeline stages, component boundaries, error model, incremental design |
-| [docs/src/STRUCTURE.md](docs/src/STRUCTURE.md) | module tree, layer dependencies, ID/shard schemas, dependencies |
+| [docs/src/STRUCTURE.md](docs/src/STRUCTURE.md) | module tree, layer dependencies, ID/cache schemas, dependencies |
 | [docs/src/DEPLOY.md](docs/src/DEPLOY.md) | deploy scanner, client-call post-pass, pod cuts, `--check` policy |
 | [docs/src/BENCHMARKS.md](docs/src/BENCHMARKS.md) | criterion medians (`pipeline`, `graph`, `incremental`, `deploy`) |
 | [docs/src/DEMO.md](docs/src/DEMO.md) | recorded CLI walkthroughs |
@@ -106,6 +106,7 @@ published site: [metacall.github.io/meta-ast](https://metacall.github.io/meta-as
 | [docs/src/specs/](docs/src/specs/) | requirements, graph model, symbol extraction, traceability |
 | [docs/src/adr/](docs/src/adr/) & [docs/src/rfcs/](docs/src/rfcs/) | architecture decision records and design RFCs |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | build, test, and PR workflow |
+| [AGENTS.md](AGENTS.md) | commands, invariants, and guidelines for coding agents |
 
 ## license
 
