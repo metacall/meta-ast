@@ -20,6 +20,7 @@ The analyzer shall parse source files for a growing set of languages, starting w
 - C++
 - Rust
 - Go
+- Ruby
 
 Additional languages (C#, Java, and others) are planned in later phases.
 
@@ -48,9 +49,9 @@ SCC as a Deployment Unit, classifying it as:
 - Independent (acyclic, Function Mesh separation candidate)
 - Co-deployment required (cyclic, must remain grouped)
 
-### FR-5: Incremental updates (Planned)
+### FR-5: Incremental updates (Implemented)
 
-The analyzer is designed to support update workflows from file changes with a target incremental response of under 100ms for files below 5k LOC. Note: This is planned for Phase 4 of the roadmap and is not yet implemented.
+The analyzer supports incremental re-analysis via `Workspace` + BLAKE3 content-addressed caching (`.meta-ast/`), targeting sub-100ms updates for single-file changes, with optional OS-level debounced file watching behind `--features watch`.
 
 ### FR-6: CLI and library modes
 
@@ -125,9 +126,9 @@ debugging.
 1. Parse all supported languages and emit valid symbol JSON.
 2. Correct SCC identification for multi-language project fixtures.
 3. CI pipeline green on Linux/macOS/Windows.
-4. *(Planned)* Incremental-update target under 100ms for files below 5k LOC.
-5. *(Planned with `metacall-deploy`)* Deploy Manifests generated match expected fixtures for all example projects in `tests/fixtures/mixed/`.
-6. *(Planned with `metacall-deploy`)* Mesh Annotation correctly classifies Deployment Units for the `auth-function-mesh` fixture.
+4. Incremental-update target under 100ms for single-file changes (`Workspace::update`).
+5. *(With `metacall-deploy`)* Deploy Manifests generated match expected fixtures for all example projects in `tests/fixtures/mixed/`.
+6. *(With `metacall-deploy`)* Mesh Annotation correctly classifies Deployment Units for the `auth-function-mesh` fixture.
 
 ## 5. Out-of-scope for MVP
 

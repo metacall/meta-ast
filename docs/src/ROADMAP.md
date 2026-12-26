@@ -256,7 +256,7 @@ transformation engine:
 1. **Current Foundation (Phases 1-11)**:
    - High-speed, read-only static analysis and symbol-level IR.
    - Cross-language dependency graph, import resolution, and Tarjan SCC cycle detection.
-   - Language Server (LSP) seams, shard index persistence (`.metast` v2), and security analysis (SAST).
+   - Language Server (LSP) seams (`Workspace`, overlays, content-addressed `.meta-ast/` cache) and security analysis (SAST).
 2. **Deep Syntax Expansion (Phase 12)**:
    - Full expression-level syntax trees and Control Flow Graphs (CFG) layered over the symbol graph.
 3. **Bidirectional Transformation (Phase 13)**:
@@ -264,6 +264,6 @@ transformation engine:
 
 ## Scope boundaries
 
-- Core priority: general-purpose symbol extraction, cross-language dependency graph, cycle detection, shard persistence, zero-cost abstractions.
+- Core priority: general-purpose symbol extraction, cross-language dependency graph, cycle detection, content-addressed cache persistence, zero-cost abstractions.
 - Tooling priority: Polyglot LSP server (`metacall/lsp`), IDE integration, general-purpose CI gates.
 - Evolution priority: Full expression AST (Phase 12), Polyglot code transformation & refactoring (Phase 13), SAST security analysis (`metacall/polyglot-sast`).

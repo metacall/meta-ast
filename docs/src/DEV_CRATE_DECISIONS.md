@@ -21,8 +21,8 @@
 
 ### Serialization and URIs
 
-- `serde`, `serde_json`, `url`, `yaml_serde` (optional under `cli`)
-- Rationale: standard JSON contracts, `file://` URI handling, and optional YAML emission.
+- `serde`, `serde_json`, `postcard`, `url`, `yaml_serde` (optional under `cli`)
+- Rationale: standard JSON contracts, compact binary serialization (`postcard`) for the content-addressed `.meta-ast/` cache, `file://` URI handling, and optional YAML emission.
 
 ### CLI and watch
 
@@ -37,7 +37,7 @@
 ### Filesystem
 
 - `ignore`, `dunce`
-- Rationale: gitignore-aware file walking (respecting .gitignore and .ignore files) and cross-platform path canonicalization.
+- Rationale: gitignore-aware file walking (respecting `.gitignore` and `.ignore` files) and stripping Windows `\\?\` verbatim path prefixes via `dunce::simplified` without symlink canonicalization.
 
 ### Browser
 

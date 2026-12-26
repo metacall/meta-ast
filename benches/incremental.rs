@@ -1,11 +1,11 @@
 //! Benchmarks for incremental re-analysis performance.
 //!
-//! Measures cold `analyze_graph` vs warm `incremental_reanalyze` after a
+//! Measures cold `analyze_graph` vs warm `Workspace::update` after a
 //! single-file change. Serves as evidence for the Phase 4 exit gate:
 //! "Incremental performance target evidence captured" (target <100ms for
 //! files under 5k LOC, per FR-5).
 //!
-//! Run: `cargo bench --bench incremental --features watch`
+//! Run: `cargo bench --bench incremental`
 
 use std::io::Write;
 use std::path::Path;
