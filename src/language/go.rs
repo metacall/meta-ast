@@ -96,8 +96,8 @@ define_language_pack!(
 (type_declaration
   (type_alias
     name: (type_identifier) @name
-  )
-) @kind.type_alias
+  ) @kind.type_alias
+)
 
 (const_spec
   (identifier) @name
@@ -348,21 +348,41 @@ define_language_pack!(
 
             #[test]
             fn go_type_alias_forms_are_extracted() {
-                let src = b"package forms\n\nimport \"time\"\n\ntype Plain = string\n\ntype (\n\tInBlock = int\n)\n\ntype Imported = time.Time\n\ntype Chain = Plain\n\ntype Generic[T comparable] = map[T]struct{}\n\ntype Anon = struct {\n\tN int\n}\n\nfunc scoped() {\n\ttype Local = int\n\t_ = Local(0)\n}\n";
+                let src = b"package forms\n\nimport \"time\"\n\n// Plain doc.\ntype Plain = string\n\ntype (\n\t// First block doc.\n\thidden = string\n\t// Second block doc.\n\tAlpha = int\n)\n\ntype Imported = time.Time\n\ntype Chain = Plain\n\ntype Generic[T comparable] = map[T]struct{}\n\ntype Anon = struct {\n\tN int\n}\n\nfunc scoped() {\n\ttype Local = int\n\t_ = Local(0)\n}\n";
                 let tree = parse(src);
                 let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                assert_eq!(
+                    symbols.len(),
+                    9,
+                    "eight aliases and scoped func, no duplicates or spurious symbols: {symbols:?}"
+                );
                 let aliases: Vec<_> = symbols
                     .iter()
                     .filter(|s| s.kind == SymbolKind::TypeAlias)
-                    .map(|s| s.name.to_string())
                     .collect();
+                let alias_names: Vec<_> = aliases.iter().map(|s| s.name.to_string()).collect();
                 assert_eq!(
-                    aliases,
+                    alias_names,
                     vec![
-                        "Plain", "InBlock", "Imported", "Chain", "Generic", "Anon", "Local"
+                        "Plain", "hidden", "Alpha", "Imported", "Chain", "Generic", "Anon", "Local"
                     ],
-                    "every alias form must be extracted: {symbols:?}"
+                    "every alias form must be extracted in source order: {symbols:?}"
                 );
+
+                let plain = aliases.iter().find(|s| s.name == "Plain").unwrap();
+                assert_eq!(plain.visibility, Some(crate::model::Visibility::Public));
+                assert_eq!(plain.docstring.as_deref(), Some("Plain doc."));
+
+                let hidden = aliases.iter().find(|s| s.name == "hidden").unwrap();
+                let alpha = aliases.iter().find(|s| s.name == "Alpha").unwrap();
+                assert_ne!(
+                    hidden.source_range.byte_start, alpha.source_range.byte_start,
+                    "grouped aliases must keep their own source ranges"
+                );
+                assert_eq!(hidden.docstring.as_deref(), Some("First block doc."));
+                assert_eq!(alpha.docstring.as_deref(), Some("Second block doc."));
+                assert_eq!(hidden.visibility, None);
+                assert_eq!(alpha.visibility, Some(crate::model::Visibility::Public));
             }
     },
 );
