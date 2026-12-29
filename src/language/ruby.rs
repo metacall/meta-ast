@@ -18,7 +18,7 @@ use crate::input::simplified_path;
 use crate::language::pack::define_language_pack;
 use crate::language::{DefaultVisibility, DocCommentConfig};
 use crate::model::LangId;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 fn resolve_ruby_candidate(path: PathBuf) -> Option<PathBuf> {
     if path.is_file() {
@@ -35,6 +35,35 @@ fn resolve_ruby_candidate(path: PathBuf) -> Option<PathBuf> {
     None
 }
 
+/// Join a relative `require_relative` specifier onto its source directory,
+/// folding the specifier's own `.`/`..` components.
+///
+/// Only the specifier is folded; `source_dir` is left exactly as discovery
+/// produced it. `source_dir` already matches the discovered file paths, so a
+/// parent-relative require such as `../helpers/utils` resolves to that same
+/// form instead of keeping a `..` component. `Path` equality folds an interior
+/// `.` but never a `..`, so without this an unfolded `..` makes the graph
+/// builder's path lookup miss and the import is misfiled as an external node.
+/// Nothing here touches the file system, so the macOS overlay parity that
+/// `canonicalize` would break is preserved. A `..` that would climb above
+/// `source_dir` is kept literally, so it simply fails to resolve rather than
+/// escaping the tree.
+fn join_relative(source_dir: &Path, raw: &str) -> PathBuf {
+    let mut out = source_dir.to_path_buf();
+    for component in Path::new(raw).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn resolve_ruby_import(raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
     let raw = raw.trim_matches(|c| c == '"' || c == '\'');
     if raw.is_empty() {
@@ -42,7 +71,7 @@ fn resolve_ruby_import(raw: &str, source_dir: &Path, project_root: &Path) -> Opt
     }
 
     if raw.starts_with('.') {
-        return resolve_ruby_candidate(source_dir.join(raw));
+        return resolve_ruby_candidate(join_relative(source_dir, raw));
     }
 
     for base in [
@@ -300,6 +329,188 @@ define_language_pack!(
                             .with_extension("rb")
                     )
                 );
+            }
+
+            fn multi_relative_root() -> std::path::PathBuf {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/ruby/multi_relative")
+            }
+
+            /// A graph file node's path relative to the fixture root, in
+            /// `/`-separated form, so the projection is identical on every OS.
+            fn rel(root: &std::path::Path, path: &std::path::Path) -> String {
+                crate::input::portable_path(path.strip_prefix(root).unwrap_or(path))
+            }
+
+            /// Multi-file snapshot: symbols across nested modules, the resolved
+            /// relative-require import edges, and the confidence-scored
+            /// cross-file reference edges. The projection is sorted and holds no
+            /// absolute paths or numeric ids, so it is stable across machines.
+            #[test]
+            fn ruby_multi_relative_require_snapshot() {
+                use crate::graph::edge::EdgeKind;
+                use crate::model::SnapshotId;
+                use petgraph::visit::EdgeRef;
+
+                let root = multi_relative_root();
+                let (analysis, _diagnostics) =
+                    crate::pipeline::analyze_graph(&root, SnapshotId::new(1).unwrap(), None)
+                        .unwrap();
+                let graph = &analysis.graph;
+
+                let mut lines: Vec<String> = Vec::new();
+
+                for (_, symbol) in graph.symbols() {
+                    let file = graph.file_node(symbol.file_id).unwrap();
+                    lines.push(format!(
+                        "symbol {}::{} {}",
+                        rel(&root, &file.path),
+                        symbol.name,
+                        symbol.kind.as_str()
+                    ));
+                }
+
+                // A regressed resolution would surface here as an `external:`
+                // endpoint instead of a file, visible in the snapshot diff.
+                let endpoint = |idx: petgraph::graph::NodeIndex| {
+                    let node = &graph.graph()[idx];
+                    if let Some(file) = node.as_file() {
+                        rel(&root, &file.path)
+                    } else if let Some(external) = node.as_external() {
+                        format!("external:{}", external.raw_path)
+                    } else {
+                        "symbol".to_string()
+                    }
+                };
+                for edge in graph.graph().edge_references() {
+                    if edge.weight().kind == EdgeKind::Import {
+                        lines.push(format!(
+                            "import {} -> {} @{:.1}",
+                            endpoint(edge.source()),
+                            endpoint(edge.target()),
+                            edge.weight().confidence
+                        ));
+                    }
+                }
+
+                for (from, to, confidence) in graph.reference_edges() {
+                    let from = graph.symbol_node(from).unwrap();
+                    let to = graph.symbol_node(to).unwrap();
+                    lines.push(format!(
+                        "ref {} -> {} @{confidence:.1}",
+                        from.name, to.name
+                    ));
+                }
+
+                lines.sort();
+                insta::assert_json_snapshot!(lines);
+            }
+
+            /// The behavioral contract behind the snapshot: every relative
+            /// require resolves to a project file (including the parent-relative
+            /// `../helpers/utils`), import edges carry full confidence, and the
+            /// reference-edge confidence decays from a direct call (1.0) to a
+            /// transitively reached one (0.8).
+            ///
+            /// Runs against an absolute root and two relative roots. Only the
+            /// specifier's dots are folded; the root is left as discovery
+            /// produced it, so a relative root such as `meta-ast graph .` keeps
+            /// resolving. A whole-path normalization would strip the root's own
+            /// leading `.`/`..` and misfile every relative import as external.
+            #[test]
+            fn ruby_multi_relative_resolves_parent_relative_requires() {
+                use crate::graph::edge::EdgeKind;
+                use crate::model::{Severity, SnapshotId};
+                use petgraph::visit::EdgeRef;
+
+                let roots = [
+                    multi_relative_root(),
+                    std::path::PathBuf::from("./tests/fixtures/ruby/multi_relative"),
+                    std::path::PathBuf::from("tests/../tests/fixtures/ruby/multi_relative"),
+                ];
+
+                for root in roots {
+                    let (analysis, diagnostics) =
+                        crate::pipeline::analyze_graph(&root, SnapshotId::new(1).unwrap(), None)
+                            .unwrap();
+                    let graph = &analysis.graph;
+
+                    assert_eq!(
+                        graph.external_count(),
+                        0,
+                        "every relative require resolves to a project file (root {root:?})"
+                    );
+
+                    let import_targets: std::collections::BTreeSet<(String, String)> = graph
+                        .graph()
+                        .edge_references()
+                        .filter(|edge| edge.weight().kind == EdgeKind::Import)
+                        .map(|edge| {
+                            let from = graph.graph()[edge.source()].as_file().unwrap();
+                            let to = graph.graph()[edge.target()].as_file().unwrap();
+                            (rel(&root, &from.path), rel(&root, &to.path))
+                        })
+                        .collect();
+                    for (from, to) in [
+                        ("main.rb", "lib/app.rb"),
+                        ("lib/app.rb", "lib/core.rb"),
+                        ("lib/core.rb", "lib/services/labels.rb"),
+                        ("lib/services/labels.rb", "lib/helpers/utils.rb"),
+                    ] {
+                        assert!(
+                            import_targets.contains(&(from.to_string(), to.to_string())),
+                            "expected import edge {from} -> {to} (root {root:?}), \
+                             got {import_targets:?}"
+                        );
+                    }
+
+                    assert!(
+                        graph
+                            .graph()
+                            .edge_references()
+                            .filter(|edge| edge.weight().kind == EdgeKind::Import)
+                            .all(|edge| edge.weight().confidence == 1.0),
+                        "same-language import edges carry full confidence (root {root:?})"
+                    );
+
+                    let reference = |from: &str, to: &str| -> Option<f32> {
+                        graph.reference_edges().find_map(|(src, dst, confidence)| {
+                            let src = graph.symbol_node(src)?;
+                            let dst = graph.symbol_node(dst)?;
+                            (src.name == from && dst.name == to).then_some(confidence)
+                        })
+                    };
+                    assert_eq!(
+                        reference("launch", "boot"),
+                        Some(1.0),
+                        "app.rb imports core.rb directly, so the call is full confidence \
+                         (root {root:?})"
+                    );
+                    assert_eq!(
+                        reference("start", "boot"),
+                        Some(0.8),
+                        "main.rb reaches core.rb only through app.rb, so the call decays \
+                         (root {root:?})"
+                    );
+
+                    // A resolved require must not warn, and the tree is acyclic.
+                    // Unresolved *reference* warnings (such as a qualified
+                    // `Helpers::Utils` receiver) are an orthogonal, documented
+                    // extractor limitation and are not asserted here.
+                    let offending: Vec<&str> = diagnostics
+                        .iter()
+                        .filter(|d| d.severity == Severity::Warning)
+                        .map(|d| d.message.as_str())
+                        .filter(|message| {
+                            message.contains("unresolved relative import")
+                                || message.contains("circular import")
+                        })
+                        .collect();
+                    assert!(
+                        offending.is_empty(),
+                        "no unresolved relative imports or cycles (root {root:?}): {offending:?}"
+                    );
+                }
             }
     },
 );
