@@ -82,12 +82,12 @@ define_language_pack!(
   "async"? @async
   name: (identifier) @name
   parameters: (parameters) @signature
-  body: (block (expression_statement (string) @docstring)?)
+  body: (block . (expression_statement (string) @docstring)?)
 ) @kind.function
 
 (class_definition
   name: (identifier) @name
-  body: (block (expression_statement (string) @docstring)?)
+  body: (block . (expression_statement (string) @docstring)?)
 ) @kind.class
 
 (decorated_definition
@@ -96,11 +96,11 @@ define_language_pack!(
       "async"? @async
       name: (identifier) @name
       parameters: (parameters) @signature
-      body: (block (expression_statement (string) @docstring)?)
+      body: (block . (expression_statement (string) @docstring)?)
     ) @kind.function
     (class_definition
       name: (identifier) @name
-      body: (block (expression_statement (string) @docstring)?)
+      body: (block . (expression_statement (string) @docstring)?)
     ) @kind.class
   ]
 )
@@ -183,6 +183,68 @@ define_language_pack!(
                 let symbols = extract_symbols_for(LangId::Python, &tree, src);
                 assert_eq!(symbols.len(), 1);
                 assert_eq!(symbols[0].docstring.as_deref(), Some("Say hello."));
+            }
+
+            #[test]
+            fn strings_after_first_statement_are_not_docstrings() {
+                let src = br#"def ordinary():
+    run()
+    'not a docstring'
+
+@decorator
+async def decorated():
+    pass
+    'not a docstring'
+
+class Plain:
+    value = 1
+    'not a docstring'
+
+@decorator
+class Decorated:
+    def method(self):
+        pass
+        'not a docstring'
+    'not a docstring'
+"#;
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Python, &tree, src);
+                for name in ["ordinary", "decorated", "Plain", "Decorated", "method"] {
+                    let symbol = symbols.iter().find(|s| s.name == name).unwrap();
+                    assert_eq!(symbol.docstring, None, "{name}");
+                }
+            }
+
+            #[test]
+            fn first_string_statement_is_preserved_with_comments_and_later_strings() {
+                let src = br#"@decorator
+def ordinary():
+    # A comment is not a statement.
+    'original function'
+    run()
+    'later'
+
+@decorator
+class Documented:
+    # A comment is not a statement.
+    'original class'
+    value = 1
+    'later'
+
+    async def method(self):
+        'original method'
+        'later'
+"#;
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Python, &tree, src);
+                for (name, expected) in [
+                    ("ordinary", "original function"),
+                    ("Documented", "original class"),
+                    ("method", "original method"),
+                ] {
+                    let symbol = symbols.iter().find(|s| s.name == name).unwrap();
+                    assert_eq!(symbol.docstring.as_deref(), Some(expected), "{name}");
+                }
             }
 
             #[test]
