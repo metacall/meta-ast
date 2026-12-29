@@ -154,14 +154,19 @@ fn batch_requires_tick(batch: &DebouncedEventBatch, languages: Option<&[LangId]>
     }
 }
 
-/// Whether any path names a source file of a wanted language.
+/// Whether any path names an ignore-rule file or a source file of a wanted language.
 fn has_relevant_path<'a>(
     paths: impl Iterator<Item = &'a Path>,
     languages: Option<&[LangId]>,
 ) -> bool {
     paths.into_iter().any(|path| {
-        input::detect_language(path)
-            .is_some_and(|lang| languages.is_none_or(|langs| langs.contains(&lang)))
+        // Ignore-rule changes alter discovery even when they are not source files.
+        matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(".ignore" | ".gitignore")
+        ) || path.ends_with(".git/info/exclude")
+            || input::detect_language(path)
+                .is_some_and(|lang| languages.is_none_or(|langs| langs.contains(&lang)))
     })
 }
 
@@ -196,6 +201,67 @@ mod tests {
 
         let empty = event_batch(&[Path::new("/tmp/project")]);
         assert!(!batch_requires_tick(&empty, None));
+    }
+
+    #[test]
+    fn ignore_rule_changes_require_a_tick_regardless_of_language_filter() {
+        for path in [
+            "/tmp/project/.ignore",
+            "/tmp/project/sub/.gitignore",
+            "/tmp/project/.git/info/exclude",
+        ] {
+            let batch = event_batch(&[Path::new(path)]);
+            assert!(batch_requires_tick(&batch, None), "{path}");
+            assert!(
+                batch_requires_tick(&batch, Some(&[LangId::Python])),
+                "{path}"
+            );
+        }
+
+        for path in [
+            "/tmp/project/exclude",
+            "/tmp/project/notes.txt",
+            "/tmp/project/main.rs",
+        ] {
+            let batch = event_batch(&[Path::new(path)]);
+            assert!(
+                !batch_requires_tick(&batch, Some(&[LangId::Python])),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn ignore_rule_ticks_remove_and_restore_discovered_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let source = root.join("helper.py");
+        let ignore_file = root.join(".ignore");
+        std::fs::write(&source, "def helper(): pass\n").unwrap();
+        let languages = vec![LangId::Python];
+        let mut workspace = Workspace::new(
+            root,
+            WorkspaceOptions {
+                languages: Some(languages.clone()),
+                cache_dir: None,
+                keep_text: false,
+            },
+        );
+
+        let initial = workspace.update(&[]).unwrap();
+        assert_eq!(initial.analysis.graph.file_count(), 1);
+        std::fs::write(&ignore_file, "helper.py\n").unwrap();
+        let batch = event_batch(&[&ignore_file]);
+        assert!(batch_requires_tick(&batch, Some(&languages)));
+        let ignored = workspace.update(&[]).unwrap();
+        assert_eq!(ignored.analysis.graph.file_count(), 0);
+
+        // Unlink events have the same path, even though it no longer exists.
+        std::fs::remove_file(&ignore_file).unwrap();
+        let batch = event_batch(&[&ignore_file]);
+        assert!(batch_requires_tick(&batch, Some(&languages)));
+        let restored = workspace.update(&[]).unwrap();
+        assert_eq!(restored.analysis.graph.file_count(), 1);
     }
 
     #[test]
