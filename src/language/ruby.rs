@@ -36,18 +36,24 @@ fn resolve_ruby_candidate(path: PathBuf) -> Option<PathBuf> {
 }
 
 /// Join a relative `require_relative` specifier onto its source directory,
-/// folding the specifier's own `.`/`..` components.
+/// folding the specifier's own `.`/`..` components lexically.
 ///
-/// Only the specifier is folded; `source_dir` is left exactly as discovery
-/// produced it. `source_dir` already matches the discovered file paths, so a
-/// parent-relative require such as `../helpers/utils` resolves to that same
-/// form instead of keeping a `..` component. `Path` equality folds an interior
-/// `.` but never a `..`, so without this an unfolded `..` makes the graph
-/// builder's path lookup miss and the import is misfiled as an external node.
-/// Nothing here touches the file system, so the macOS overlay parity that
-/// `canonicalize` would break is preserved. A `..` that would climb above
-/// `source_dir` is kept literally, so it simply fails to resolve rather than
-/// escaping the tree.
+/// `..` pops the trailing component whenever that component is `Normal`, so a
+/// specifier climbs through `source_dir`'s path segments the way
+/// `std::fs::canonicalize` would, but without touching the file system (which
+/// preserves the macOS `/var` -> `/private/var` overlay parity `canonicalize`
+/// breaks). Nothing clamps the climb at `source_dir` or `project_root`: a `..`
+/// stops only at a non-`Normal` boundary — a root, a leading `.`/`..`, or an
+/// empty path — where it is pushed literally instead. A specifier with enough
+/// `..` therefore climbs out of the project tree, where it matches no
+/// discovered file and so contributes no import edge.
+///
+/// Folding is what lets a resolved require match a discovered file: `Path`
+/// equality folds an interior `.` but never a `..`, so an unfolded `..` would
+/// make the graph builder's path lookup miss and misfile the import as an
+/// external node. The loop keeps the lexical form discovery produced for
+/// `source_dir` (for example a leading `./` under a relative root), so the
+/// folded result lines up with the discovered file paths.
 fn join_relative(source_dir: &Path, raw: &str) -> PathBuf {
     let mut out = source_dir.to_path_buf();
     for component in Path::new(raw).components() {
