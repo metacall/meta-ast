@@ -74,7 +74,7 @@ Detailed graph contract is defined in `specs/graph-model.md`.
 **Current status:** Incremental re-analysis (`Workspace`, `WorkspaceOptions`, `Overlay`, `ChangeSet`, `CacheStore`, BLAKE3 `Fingerprint` caching) lives in the core library and is always enabled. The `watch` feature flag (`--features watch`) adds only the OS debounced watcher (`watch::run_watch`, via `notify` + `notify-debouncer-mini`):
 
 - `Workspace::update()` - testable incremental pass. It reads the filesystem, reuses RAM and content-addressed `.meta-ast/` entries, and numbers files in path order.
-- `run_watch()` - debounced OS-level watcher loop (feature: `watch`).
+- `run_watch()` - debounced OS-level watcher loop (feature: `watch`). Changes to watched `.ignore`, `.gitignore`, or `.git/info/exclude` files trigger rediscovery regardless of the selected source languages.
 - BLAKE3 cryptographic content-hash fingerprinting (`Fingerprint([u8; 32])`) for change detection.
 - Cached `Arc<FileExtraction>` per file: zero-allocation pointer sharing for unchanged files; graph rebuilt from scratch each tick (graph + SCC rebuild is sub-ms).
 - CLI integration via `meta-ast graph <path> --watch [--watch-debounce <ms>]`.
