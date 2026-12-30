@@ -1,0 +1,32 @@
+---
+source: src/language/ruby.rs
+expression: lines
+---
+[
+  "import lib/app.rb -> lib/core.rb @1.0",
+  "import lib/core.rb -> lib/services/labels.rb @1.0",
+  "import lib/services/labels.rb -> lib/helpers/utils.rb @1.0",
+  "import main.rb -> lib/app.rb @1.0",
+  "ref boot -> Labels @1.0",
+  "ref boot -> format_label @1.0",
+  "ref format_label -> Utils @1.0",
+  "ref format_label -> sanitize @1.0",
+  "ref launch -> Core @1.0",
+  "ref launch -> boot @1.0",
+  "ref start -> App @1.0",
+  "ref start -> Core @0.8",
+  "ref start -> boot @0.8",
+  "ref start -> launch @1.0",
+  "symbol lib/app.rb::App module",
+  "symbol lib/app.rb::launch method",
+  "symbol lib/core.rb::Core module",
+  "symbol lib/core.rb::VERSION constant",
+  "symbol lib/core.rb::boot method",
+  "symbol lib/helpers/utils.rb::Helpers module",
+  "symbol lib/helpers/utils.rb::Utils module",
+  "symbol lib/helpers/utils.rb::sanitize method",
+  "symbol lib/services/labels.rb::Labels module",
+  "symbol lib/services/labels.rb::format_label method",
+  "symbol main.rb::Main module",
+  "symbol main.rb::start method"
+]
