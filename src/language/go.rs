@@ -89,6 +89,9 @@ define_language_pack!(
       (slice_type)
       (map_type)
       (channel_type)
+      (qualified_type)
+      (generic_type)
+      (parenthesized_type)
     ]
   )
 ) @kind.type_alias
@@ -344,6 +347,41 @@ define_language_pack!(
                 starts.sort_unstable();
                 starts.dedup();
                 assert_eq!(starts.len(), 4, "name ranges must be distinct");
+            }
+
+            #[test]
+            fn go_defined_type_forms_are_extracted() {
+                // #163: a defined type over a qualified name, a generic instantiation or a
+                // parenthesized type fell through the type_spec alternation, while struct
+                // and interface declarations kept their own kinds.
+                let src = b"package forms\n\nimport \"github.com/google/uuid\"\n\ntype OrderID uuid.UUID\n\ntype ItemList List[Item]\n\ntype Wrapped (int)\n\ntype ItemID string\n\ntype Record struct {\n\tID OrderID\n}\n\ntype Describer interface {\n\tDescribe() string\n}\n";
+                let tree = parse(src);
+                let symbols = extract_symbols_for(LangId::Go, &tree, src);
+                assert_eq!(
+                    symbols.len(),
+                    6,
+                    "one symbol per defined type, no duplicates: {symbols:?}"
+                );
+                for name in ["OrderID", "ItemList", "Wrapped", "ItemID"] {
+                    let symbol = symbols.iter().find(|s| s.name == name).expect(name);
+                    assert_eq!(
+                        symbol.kind,
+                        SymbolKind::TypeAlias,
+                        "{name} is a defined type and must be a type alias: {:?}",
+                        symbol.kind
+                    );
+                }
+                let record = symbols.iter().find(|s| s.name == "Record").expect("Record");
+                assert_eq!(record.kind, SymbolKind::Struct, "struct keeps its kind");
+                let describer = symbols
+                    .iter()
+                    .find(|s| s.name == "Describer")
+                    .expect("Describer");
+                assert_eq!(
+                    describer.kind,
+                    SymbolKind::Interface,
+                    "interface keeps its kind"
+                );
             }
 
             #[test]
