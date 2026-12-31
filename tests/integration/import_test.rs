@@ -279,3 +279,265 @@ fn ts_relative_import_prefers_the_typescript_source() {
         "TypeScript must not resolve the emitted JavaScript over the source"
     );
 }
+
+// `from <package> import <name>`: the name may be an attribute of the package's
+// `__init__.py` or the submodule `<package>/<name>`. Python checks the
+// attribute first and imports the submodule when it is absent, and which one
+// wins cannot be known without executing `__init__.py`, so the submodule edge
+// is added alongside the package edge.
+
+#[test]
+fn python_from_package_import_binds_the_submodule_and_the_package() {
+    let root = project("py_from_pkg_submodule");
+    write(&root, "app/__init__.py", "");
+    write(&root, "app/db.py", "def connect(): pass\n");
+    write(&root, "main.py", "from app import db\n");
+
+    let (graph, _diagnostics) = analyze(&root);
+
+    assert!(
+        import_edge_exists(&graph, "main.py", "app/db.py"),
+        "the imported submodule is the real dependency; externals: {:?}",
+        external_paths(&graph)
+    );
+    assert!(
+        import_edge_exists(&graph, "main.py", "app/__init__.py"),
+        "importing a package still executes its __init__.py"
+    );
+    assert!(external_paths(&graph).is_empty());
+}
+
+#[test]
+fn python_namespace_package_submodule_resolves_instead_of_going_external() {
+    let root = project("py_from_pkg_namespace");
+    write(&root, "app/db.py", "def connect(): pass\n");
+    write(&root, "main.py", "from app import db\n");
+
+    let (graph, _diagnostics) = analyze(&root);
+
+    assert!(
+        import_edge_exists(&graph, "main.py", "app/db.py"),
+        "a namespace package has no __init__.py, so the submodule is all there is"
+    );
+    assert!(
+        external_paths(&graph).is_empty(),
+        "a first-party file must not be reported as a third-party dependency: {:?}",
+        external_paths(&graph)
+    );
+}
+
+#[test]
+fn python_relative_named_import_binds_the_submodule() {
+    let root = project("py_from_relative_pkg");
+    write(&root, "app/__init__.py", "");
+    write(&root, "app/sub/__init__.py", "");
+    write(&root, "app/sub/mod.py", "def go(): pass\n");
+    write(&root, "app/svc.py", "from .sub import mod\n");
+
+    let (graph, diagnostics) = analyze(&root);
+
+    assert!(
+        import_edge_exists(&graph, "app/svc.py", "app/sub/mod.py"),
+        "externals: {:?}",
+        external_paths(&graph)
+    );
+    assert!(import_edge_exists(
+        &graph,
+        "app/svc.py",
+        "app/sub/__init__.py"
+    ));
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Warning
+                && d.message.contains("unresolved relative import")),
+        "a resolved relative import must not warn: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn python_relative_named_import_binds_a_namespace_submodule() {
+    let root = project("py_from_relative_namespace");
+    write(&root, "app/__init__.py", "");
+    write(&root, "app/sub/mod.py", "def go(): pass\n");
+    write(&root, "app/svc.py", "from .sub import mod\n");
+
+    let (graph, diagnostics) = analyze(&root);
+
+    assert!(
+        import_edge_exists(&graph, "app/svc.py", "app/sub/mod.py"),
+        "externals: {:?}",
+        external_paths(&graph)
+    );
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Warning
+                && d.message.contains("unresolved relative import")),
+        "a resolved relative import must not warn: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn python_from_package_import_covers_every_name_and_alias() {
+    let root = project("py_from_pkg_multi");
+    write(&root, "app/__init__.py", "");
+    write(&root, "app/a.py", "def x(): pass\n");
+    write(&root, "app/b.py", "def y(): pass\n");
+    write(&root, "app/c.py", "def z(): pass\n");
+    write(
+        &root,
+        "main.py",
+        "from app import a, b\nfrom app import c as renamed\n",
+    );
+
+    let (graph, _diagnostics) = analyze(&root);
+
+    for target in ["app/a.py", "app/b.py", "app/c.py"] {
+        assert!(
+            import_edge_exists(&graph, "main.py", target),
+            "missing edge to {target}; externals: {:?}",
+            external_paths(&graph)
+        );
+    }
+}
+
+#[test]
+fn python_from_package_import_binds_a_subpackage() {
+    let root = project("py_from_pkg_subpackage");
+    write(&root, "app/__init__.py", "");
+    write(&root, "app/inner/__init__.py", "def ready(): pass\n");
+    write(&root, "main.py", "from app import inner\n");
+
+    let (graph, _diagnostics) = analyze(&root);
+
+    assert!(
+        import_edge_exists(&graph, "main.py", "app/inner/__init__.py"),
+        "a regular package is a valid submodule target; externals: {:?}",
+        external_paths(&graph)
+    );
+}
+
+#[test]
+fn python_from_package_import_cycle_is_detected() {
+    let root = project("py_from_pkg_cycle");
+    write(&root, "app/__init__.py", "");
+    write(&root, "app/a.py", "from app import b\n\ndef fa(): b.fb()\n");
+    write(&root, "app/b.py", "from app import a\n\ndef fb(): a.fa()\n");
+
+    let (graph, diagnostics) = analyze(&root);
+
+    assert!(import_edge_exists(&graph, "app/a.py", "app/b.py"));
+    assert!(import_edge_exists(&graph, "app/b.py", "app/a.py"));
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Warning && d.message.contains("circular import")),
+        "two modules importing each other form a real cycle: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn python_attribute_only_import_adds_no_submodule_edge() {
+    let root = project("py_from_pkg_attribute");
+    write(&root, "app/__init__.py", "def helper(): pass\n");
+    write(&root, "app/other.py", "def unrelated(): pass\n");
+    write(&root, "main.py", "from app import helper\n");
+
+    let (graph, _diagnostics) = analyze(&root);
+
+    assert!(import_edge_exists(&graph, "main.py", "app/__init__.py"));
+    assert!(
+        !import_edge_exists(&graph, "main.py", "app/other.py"),
+        "no submodule named `helper` exists, so no submodule edge belongs here"
+    );
+    assert!(external_paths(&graph).is_empty());
+}
+
+#[test]
+fn python_imported_class_name_does_not_match_a_file_by_case() {
+    let root = project("py_from_pkg_case");
+    write(&root, "app/__init__.py", "");
+    write(&root, "app/models/__init__.py", "from .user import User\n");
+    write(&root, "app/models/user.py", "class User: pass\n");
+    write(&root, "main.py", "from app.models import User\n");
+
+    let (graph, _diagnostics) = analyze(&root);
+
+    assert!(import_edge_exists(
+        &graph,
+        "main.py",
+        "app/models/__init__.py"
+    ));
+    assert!(
+        !import_edge_exists(&graph, "main.py", "app/models/user.py"),
+        "`User` is a class, not a submodule: a case-insensitive file system \
+         must not turn it into an edge to user.py"
+    );
+    assert!(
+        external_paths(&graph).is_empty(),
+        "externals: {:?}",
+        external_paths(&graph)
+    );
+}
+
+fn reference_edge_exists(graph: &CodeGraph, from_name: &str, to_name: &str) -> bool {
+    graph
+        .edges_of_kind(EdgeKind::Reference)
+        .any(|(source, target)| {
+            matches!(
+                (&graph.graph()[source], &graph.graph()[target]),
+                (NodeData::Symbol(from), NodeData::Symbol(to))
+                    if from.name == from_name && to.name == to_name
+            )
+        })
+}
+
+// A package that re-exports its submodule is the common Python shape, and its
+// names used to be reachable transitively through `__init__.py`. The submodule
+// edge is nearer than that transitive path, so binding it with a name filter
+// would hide every name the module defines except its own.
+
+#[test]
+fn python_submodule_edge_keeps_reexported_names_reachable() {
+    let root = project("py_reexport_module");
+    write(&root, "app/__init__.py", "from . import db\n");
+    write(&root, "app/db.py", "def connect(): pass\n");
+    write(
+        &root,
+        "main.py",
+        "from app import db\n\ndef run():\n    db.connect()\n",
+    );
+
+    let (graph, diagnostics) = analyze(&root);
+
+    assert!(
+        import_edge_exists(&graph, "main.py", "app/db.py"),
+        "externals: {:?}",
+        external_paths(&graph)
+    );
+    assert!(
+        reference_edge_exists(&graph, "run", "connect"),
+        "the submodule's own names must stay reachable through it: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn python_submodule_edge_keeps_reexported_symbol_names_reachable() {
+    let root = project("py_reexport_symbol");
+    write(&root, "app/__init__.py", "from .db import connect\n");
+    write(&root, "app/db.py", "def connect(): pass\n");
+    write(
+        &root,
+        "main.py",
+        "from app import db, connect\n\ndef run():\n    connect()\n",
+    );
+
+    let (graph, diagnostics) = analyze(&root);
+
+    assert!(
+        reference_edge_exists(&graph, "run", "connect"),
+        "a name re-exported by __init__.py must not be hidden by the new \
+         submodule edge: {diagnostics:?}"
+    );
+}
