@@ -463,29 +463,56 @@ where
             .or_insert_with(|| crate::language::import_resolver::make_resolver(file.lang));
         for import in &file.imports {
             let specifier = import_specifier_for(file.lang, import);
-            match resolver.resolve(&specifier, source_dir, root) {
-                Some(target) => {
-                    builder.add_import(source_id, target.clone());
-                    if let Some(target_id) = builder.file_id_for_path(&target) {
-                        bindings.push((
-                            source_id,
-                            target_id,
-                            crate::graph::resolver::import_binding_for(file.lang, import),
-                        ));
-                    }
+            let resolved = resolver.resolve(&specifier, source_dir, root);
+            // Only a package can own a submodule, so probe when the specifier
+            // named one (its `__init__.py`) or resolved to nothing at all.
+            // `&builder` ends here: the lookup returns owned data.
+            let submodule = match resolved.as_deref() {
+                Some(target) if target.file_name() != Some(std::ffi::OsStr::new("__init__.py")) => {
+                    None
                 }
-                None if is_relative_specifier(&specifier) => {
+                _ => python_submodule_target(builder, file.lang, import, source_dir, root),
+            };
+
+            if resolved.is_none() && submodule.is_none() {
+                if is_relative_specifier(&specifier) {
                     diagnostics.push(crate::model::Diagnostic {
                         path: file.path.clone(),
                         severity: crate::model::Severity::Warning,
                         message: format!("unresolved relative import: {specifier}"),
                         source_range: Some(import.range.clone()),
                     });
+                } else {
+                    builder.add_import(
+                        source_id,
+                        std::path::PathBuf::from(external_name(file.lang, &specifier)),
+                    );
                 }
-                None => builder.add_import(
+                continue;
+            }
+
+            if let Some(target) = resolved {
+                builder.add_import(source_id, target.clone());
+                if let Some(target_id) = builder.file_id_for_path(&target) {
+                    bindings.push((
+                        source_id,
+                        target_id,
+                        crate::graph::resolver::import_binding_for(file.lang, import),
+                    ));
+                }
+            }
+            if let Some((path, id)) = submodule {
+                builder.add_import(source_id, path);
+                // The name binds the module object, so every name inside it is
+                // reachable through it, exactly as `import pkg.name` already
+                // binds. A `Named` filter here would instead expose only the
+                // module's own name, hiding what an `__init__.py` re-export
+                // used to reach transitively.
+                bindings.push((
                     source_id,
-                    std::path::PathBuf::from(external_name(file.lang, &specifier)),
-                ),
+                    id,
+                    crate::graph::resolver::ImportBinding::Unfiltered,
+                ));
             }
         }
     }
@@ -531,9 +558,6 @@ where
     (scope_cache, references)
 }
 
-/// Adds the client-call projections as ordinary reference edges and returns
-/// the resolved records.
-///
 /// The specifier the resolver sees.
 ///
 /// Python spells a bare relative import (`from . import x`) as a package plus
@@ -551,6 +575,50 @@ fn import_specifier_for<'a>(
     } else {
         std::borrow::Cow::Borrowed(import.import_specifier.as_str())
     }
+}
+
+/// The in-project submodule that a Python `from <package> import <name>` binds.
+///
+/// `from pkg import name` may bind either an attribute of `pkg/__init__.py` or
+/// the submodule `pkg/name`; the attribute is checked first, and the submodule
+/// is imported when it is absent (Python language reference, "The import
+/// statement"). Which one wins is not decidable statically in general, so the
+/// submodule edge is added alongside the package edge rather than in place of
+/// it. That
+/// over-approximates when `__init__.py` also defines the name, and it keeps the
+/// real file-to-file dependency (and any cycle through it) in the graph, which
+/// resolving the package alone drops entirely.
+///
+/// Only a candidate already in the graph counts. Probing the file system would
+/// invent targets on case-insensitive file systems, where `from app.models
+/// import User` would match `app/models/user.py` through `User.py`.
+///
+/// A dots-only specifier is skipped: `import_specifier_for` has already joined
+/// the name onto it, so `from . import x` resolves as `.x` on the first pass.
+fn python_submodule_target(
+    builder: &GraphBuilder,
+    lang: crate::model::LangId,
+    import: &crate::model::UnresolvedImport,
+    source_dir: &std::path::Path,
+    root: &std::path::Path,
+) -> Option<(std::path::PathBuf, crate::model::FileId)> {
+    use crate::language::import_resolver::{python_candidate_paths, strip_import_quotes};
+
+    if lang != crate::model::LangId::Python || import.star {
+        return None;
+    }
+    let symbol = import.symbol.as_deref().filter(|name| !name.is_empty())?;
+    let package = strip_import_quotes(&import.import_specifier);
+    if package.is_empty() || package.bytes().all(|byte| byte == b'.') {
+        return None;
+    }
+    // a regular package shadows a same-named module, so probe `__init__.py` first
+    let (init_path, module_path) =
+        python_candidate_paths(&format!("{package}.{symbol}"), source_dir, root)?;
+    [init_path, module_path].into_iter().find_map(|candidate| {
+        let id = builder.file_id_for_path(&candidate)?;
+        Some((candidate, id))
+    })
 }
 
 /// A relative specifier addresses the project, so a miss is a config error.
