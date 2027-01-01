@@ -279,3 +279,89 @@ fn ts_relative_import_prefers_the_typescript_source() {
         "TypeScript must not resolve the emitted JavaScript over the source"
     );
 }
+
+#[test]
+fn js_parent_relative_require_links_discovered_file() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(
+        root,
+        "src/app/main.js",
+        "const lib = require('../lib/log');\n",
+    );
+    write(root, "src/lib/log.js", "export function log() {}\n");
+
+    let (graph, diagnostics) = analyze(root);
+    assert!(
+        import_edge_exists(&graph, "src/app/main.js", "src/lib/log.js"),
+        "externals: {:?}, diagnostics: {diagnostics:?}",
+        external_paths(&graph)
+    );
+    assert!(external_paths(&graph).is_empty());
+}
+
+#[test]
+fn ts_parent_relative_import_prefers_typescript_source() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(
+        root,
+        "src/app/main.ts",
+        "import { log } from '../lib/log.js';\nlog();\n",
+    );
+    write(root, "src/lib/log.ts", "export function log() {}\n");
+    write(root, "src/lib/log.js", "export function log() {}\n");
+
+    let (graph, diagnostics) = analyze(root);
+    assert!(
+        import_edge_exists(&graph, "src/app/main.ts", "src/lib/log.ts"),
+        "externals: {:?}, diagnostics: {diagnostics:?}",
+        external_paths(&graph)
+    );
+    assert!(!import_edge_exists(
+        &graph,
+        "src/app/main.ts",
+        "src/lib/log.js"
+    ));
+    assert!(external_paths(&graph).is_empty());
+}
+
+#[test]
+fn c_parent_relative_quoted_include_links_discovered_header() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(
+        root,
+        "src/main.c",
+        "#include \"../include/util.h\"\nint main(void) { return 0; }\n",
+    );
+    write(root, "include/util.h", "int helper(void);\n");
+
+    let (graph, diagnostics) = analyze(root);
+    assert!(
+        import_edge_exists(&graph, "src/main.c", "include/util.h"),
+        "externals: {:?}, diagnostics: {diagnostics:?}",
+        external_paths(&graph)
+    );
+    assert!(external_paths(&graph).is_empty());
+}
+
+#[test]
+fn cpp_parent_relative_quoted_include_links_discovered_header() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(
+        root,
+        "src/main.cpp",
+        "#include \"../include/util.hpp\"\nint main() { return 0; }\n",
+    );
+    write(root, "include/util.hpp", "int helper();\n");
+
+    let (graph, diagnostics) = analyze(root);
+    assert!(
+        import_edge_exists(&graph, "src/main.cpp", "include/util.hpp"),
+        "externals: {:?}, diagnostics: {diagnostics:?}",
+        external_paths(&graph)
+    );
+    assert!(external_paths(&graph).is_empty());
+}

@@ -15,10 +15,11 @@
 //! - Extension-less `Gemfile` and `Rakefile` are not detected.
 
 use crate::input::simplified_path;
+use crate::language::import_resolver::join_relative;
 use crate::language::pack::define_language_pack;
 use crate::language::{DefaultVisibility, DocCommentConfig};
 use crate::model::LangId;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 fn resolve_ruby_candidate(path: PathBuf) -> Option<PathBuf> {
     if path.is_file() {
@@ -35,41 +36,6 @@ fn resolve_ruby_candidate(path: PathBuf) -> Option<PathBuf> {
     None
 }
 
-/// Join a relative `require_relative` specifier onto its source directory,
-/// folding the specifier's own `.`/`..` components lexically.
-///
-/// `..` pops the trailing component whenever that component is `Normal`, so a
-/// specifier climbs through `source_dir`'s path segments the way
-/// `std::fs::canonicalize` would, but without touching the file system (which
-/// preserves the macOS `/var` -> `/private/var` overlay parity `canonicalize`
-/// breaks). Nothing clamps the climb at `source_dir` or `project_root`: a `..`
-/// stops only at a non-`Normal` boundary — a root, a leading `.`/`..`, or an
-/// empty path — where it is pushed literally instead. A specifier with enough
-/// `..` therefore climbs out of the project tree, where it matches no
-/// discovered file and so contributes no import edge.
-///
-/// Folding is what lets a resolved require match a discovered file: `Path`
-/// equality folds an interior `.` but never a `..`, so an unfolded `..` would
-/// make the graph builder's path lookup miss and misfile the import as an
-/// external node. The loop keeps the lexical form discovery produced for
-/// `source_dir` (for example a leading `./` under a relative root), so the
-/// folded result lines up with the discovered file paths.
-fn join_relative(source_dir: &Path, raw: &str) -> PathBuf {
-    let mut out = source_dir.to_path_buf();
-    for component in Path::new(raw).components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir
-                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
-            {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 fn resolve_ruby_import(raw: &str, source_dir: &Path, project_root: &Path) -> Option<PathBuf> {
     let raw = raw.trim_matches(|c| c == '"' || c == '\'');
     if raw.is_empty() {
@@ -77,7 +43,7 @@ fn resolve_ruby_import(raw: &str, source_dir: &Path, project_root: &Path) -> Opt
     }
 
     if raw.starts_with('.') {
-        return resolve_ruby_candidate(join_relative(source_dir, raw));
+        return resolve_ruby_candidate(join_relative(source_dir, Path::new(raw)));
     }
 
     for base in [

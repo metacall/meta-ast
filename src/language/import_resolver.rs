@@ -1,7 +1,7 @@
 //! Import path resolution per language via enum dispatch.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::RwLock;
 
 /// Per-language import resolver with memoized filesystem/config state.
@@ -49,6 +49,33 @@ pub(crate) fn append_extension(base: &Path, ext: &str) -> PathBuf {
 
 use crate::input::simplified_path;
 
+/// Fold relative specifier components onto the source directory without resolving
+/// symlinks. Keep the source directory's leading `.` or root so resolved paths
+/// match discovery; preserve the previous join semantics for rooted specifiers.
+/// A remaining `..` at a non-normal boundary is kept rather than clamped to
+/// the project root.
+pub(crate) fn join_relative(source_dir: &Path, raw: &Path) -> PathBuf {
+    if matches!(
+        raw.components().next(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    ) {
+        return source_dir.join(raw);
+    }
+    let mut out = source_dir.to_path_buf();
+    for component in raw.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// TypeScript sources that a JavaScript extension in a TS-family import can
 /// stand for. ES module style TypeScript imports `./util.js` and means
 /// `./util.ts`, the file that compiles to it.
@@ -86,7 +113,7 @@ pub(crate) fn probe_relative(
     } else {
         source_dir.to_path_buf()
     };
-    let path = base.join(raw);
+    let path = join_relative(&base, Path::new(raw));
     if extensions.contains(&".ts")
         && let Some(source) = probe_typescript_source(&path, is_file)
     {
@@ -127,8 +154,8 @@ pub(crate) fn resolve_js_family_import(
 /// Resolve a C or C++ include specifier to a project file.
 ///
 /// A system include (`<...>`) never resolves. There is no include path
-/// model, so a quoted include resolves only when the file sits next to the
-/// source file. Everything else stays external (ADR 0003).
+/// model, so a quoted include resolves relative to the source directory.
+/// Everything else stays external (ADR 0003).
 pub(crate) fn resolve_c_family_import(raw: &str, source_dir: &Path) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.starts_with('<') {
@@ -138,13 +165,20 @@ pub(crate) fn resolve_c_family_import(raw: &str, source_dir: &Path) -> Option<Pa
     if relative.is_empty() {
         return None;
     }
-    let candidate = source_dir.join(relative);
-    let candidate = if candidate.extension().is_none() {
-        candidate.with_extension("h")
-    } else {
-        candidate
+    let relative = Path::new(relative);
+    let with_header_extension = |candidate: PathBuf| {
+        if candidate.extension().is_none() {
+            candidate.with_extension("h")
+        } else {
+            candidate
+        }
     };
-    candidate.is_file().then(|| simplified_path(&candidate))
+    let candidate = with_header_extension(source_dir.join(relative));
+    // Probe the unnormalized include path first to preserve the host
+    // filesystem's treatment of intermediate components.
+    candidate
+        .is_file()
+        .then(|| simplified_path(&with_header_extension(join_relative(source_dir, relative))))
 }
 
 /// Candidate `__init__.py` and module file for a Python import.
@@ -598,6 +632,32 @@ mod tests {
 
         let out = resolved(crate::model::LangId::C, "\"missing.h\"", &src, &root);
         assert_eq!(out, None);
+    }
+
+    #[test]
+    fn c_parent_relative_include_respects_filesystem_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let src = root.join("src");
+        let header = root.join("include/util.h");
+        touch(&src.join("main.c"));
+        touch(&header);
+        // Windows can collapse `..` before probing the disk; Unix rejects
+        // the missing intermediate directory. Follow the actual file probe
+        // on either platform, returning a normalized path only on success.
+        let expected = src
+            .join("../missing/../include/util.h")
+            .is_file()
+            .then(|| simplified_path(&header));
+        assert_eq!(
+            resolved(
+                crate::model::LangId::C,
+                "\"../missing/../include/util.h\"",
+                &src,
+                root
+            ),
+            expected
+        );
     }
 
     #[test]
