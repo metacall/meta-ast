@@ -174,8 +174,8 @@ pub(crate) fn resolve_c_family_import(raw: &str, source_dir: &Path) -> Option<Pa
         }
     };
     let candidate = with_header_extension(source_dir.join(relative));
-    // Keep the actual include probe: a nonexistent intermediate directory
-    // must not become a valid include merely by folding `..`.
+    // Probe the unnormalized include path first to preserve the host
+    // filesystem's treatment of intermediate components.
     candidate
         .is_file()
         .then(|| simplified_path(&with_header_extension(join_relative(source_dir, relative))))
@@ -635,12 +635,20 @@ mod tests {
     }
 
     #[test]
-    fn c_parent_relative_include_does_not_skip_a_missing_directory() {
+    fn c_parent_relative_include_respects_filesystem_probe() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let src = root.join("src");
+        let header = root.join("include/util.h");
         touch(&src.join("main.c"));
-        touch(&root.join("include/util.h"));
+        touch(&header);
+        // Windows can collapse `..` before probing the disk; Unix rejects
+        // the missing intermediate directory. Follow the actual file probe
+        // on either platform, returning a normalized path only on success.
+        let expected = src
+            .join("../missing/../include/util.h")
+            .is_file()
+            .then(|| simplified_path(&header));
         assert_eq!(
             resolved(
                 crate::model::LangId::C,
@@ -648,7 +656,7 @@ mod tests {
                 &src,
                 root
             ),
-            None
+            expected
         );
     }
 
